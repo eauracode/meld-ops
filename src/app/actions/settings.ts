@@ -93,6 +93,43 @@ export async function upsertProduct(p: {
   return { ok: true, id: data.id };
 }
 
+/**
+ * Replaces what comes free with each unit of a product (e.g. a Knife Sharpener and a Tray with every
+ * Swallow Maker). Gifts must be other products of the same merchant. Past orders keep the gifts they
+ * were saved with; new orders pick up these.
+ */
+export async function setProductGifts(productId: string, gifts: { gift_product_id: string; qty_per_unit: number | string }[]): Promise<Result> {
+  const s = await actionSession({ admin: true });
+  const rows = new Map<string, number>();
+  for (const g of gifts) {
+    if (!g.gift_product_id) continue;
+    if (g.gift_product_id === productId) return { ok: false, error: "A product can’t be its own free gift." };
+    const n = Math.round(toNum(g.qty_per_unit));
+    if (n < 1) return { ok: false, error: "Each gift needs at least 1 unit per product sold." };
+    rows.set(g.gift_product_id, n);
+  }
+  const { data: products } = await s.supabase.from("products").select("id,merchant_id").in("id", [productId, ...rows.keys()]);
+  const owner = products?.find((p) => p.id === productId)?.merchant_id;
+  if (!owner) return { ok: false, error: "Product not found." };
+  if ([...rows.keys()].some((id) => products?.find((p) => p.id === id)?.merchant_id !== owner)) {
+    return { ok: false, error: "Free gifts must be the same merchant’s products." };
+  }
+
+  const { error: dErr } = await s.supabase.from("product_gifts").delete().eq("product_id", productId);
+  if (dErr) {
+    return { ok: false, error: /product_gifts/.test(dErr.message) ? "Run supabase/migrations/008_product_gifts.sql in Supabase first." : dErr.message };
+  }
+  if (rows.size) {
+    const { error } = await s.supabase
+      .from("product_gifts")
+      .insert([...rows].map(([gift_product_id, qty_per_unit]) => ({ product_id: productId, gift_product_id, qty_per_unit })));
+    if (error) return { ok: false, error: error.message };
+  }
+  revalidatePath("/merchants");
+  revalidatePath("/new");
+  return { ok: true };
+}
+
 export async function deleteProduct(id: string): Promise<Result> {
   const s = await actionSession({ admin: true });
   const { error } = await s.supabase.from("products").delete().eq("id", id);

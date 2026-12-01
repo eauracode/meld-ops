@@ -5,14 +5,14 @@ import { useRef, useState } from "react";
 import { STATUSES, dmy, isFailed, lagosToday, merchantCharge, naira, toNum } from "@/lib/calc";
 import { orderCode, riderLabel, type Order, type Rider } from "@/lib/types";
 import { useFeedback } from "@/components/feedback";
-import { changeDeliveryDate, updateOrder, updateQuantity } from "@/app/actions/orders";
+import { changeDeliveryDate, setWithGifts, updateOrder, updateQuantity } from "@/app/actions/orders";
 
 type Patch = { status?: string; rider_id?: string | null; delivery_date?: string };
 
 /**
  * On phones each row is a card, collapsed to the customer and status; tapping the name shows the rest.
  * `attention` adds "Move to today" (overdue orders); `merchantNames` shows the merchant on each order.
- * Edit changes quantity and value; admins can also correct the delivery date there.
+ * Edit changes quantity and value and whether the free gifts went out; admins can also correct the delivery date there.
  */
 export function OrdersTable({
   orders,
@@ -47,10 +47,10 @@ export function OrdersTable({
 
   // Edit dialog: the value follows the quantity at the same unit price until it's typed over.
   const dlg = useRef<HTMLDialogElement>(null);
-  const [edit, setEdit] = useState<{ order: Order; qty: string; value: string; typed: boolean; date: string } | null>(null);
+  const [edit, setEdit] = useState<{ order: Order; qty: string; value: string; typed: boolean; date: string; gifts: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const openQty = (o: Order) => {
-    setEdit({ order: o, qty: String(o.qty), value: String(o.order_value), typed: false, date: o.delivery_date });
+    setEdit({ order: o, qty: String(o.qty), value: String(o.order_value), typed: false, date: o.delivery_date, gifts: o.with_gifts !== false });
     dlg.current?.showModal();
   };
   const setQty = (qty: string) =>
@@ -67,7 +67,8 @@ export function OrdersTable({
     const v = Math.round(toNum(edit.value));
     const qtyChanged = q !== o.qty || v !== o.order_value;
     const dateChanged = isAdmin && edit.date !== o.delivery_date;
-    if (!qtyChanged && !dateChanged) return dlg.current?.close();
+    const giftsChanged = Boolean(o.gifts?.length) && edit.gifts !== (o.with_gifts !== false);
+    if (!qtyChanged && !dateChanged && !giftsChanged) return dlg.current?.close();
     setSaving(true);
     // The date first: it's the one that can be refused (order on a sent or paid remittance).
     if (dateChanged) {
@@ -85,11 +86,27 @@ export function OrdersTable({
         return toast(res.error ?? "Couldn’t save.");
       }
     }
+    if (giftsChanged) {
+      const res = await setWithGifts(o.id, edit.gifts);
+      if (!res.ok) {
+        setSaving(false);
+        router.refresh();
+        return toast(res.error ?? "Couldn’t save.");
+      }
+    }
     setSaving(false);
     dlg.current?.close();
-    setRows((rs) => rs.map((r) => (r.id === o.id ? { ...r, qty: q, order_value: v, delivery_date: dateChanged ? edit.date : r.delivery_date } : r)));
+    setRows((rs) =>
+      rs.map((r) => (r.id === o.id ? { ...r, qty: q, order_value: v, delivery_date: dateChanged ? edit.date : r.delivery_date, with_gifts: edit.gifts } : r)),
+    );
     router.refresh();
-    const said = [qtyChanged && `${o.product} × ${q}, ${naira(v)}`, dateChanged && `delivery date ${dmy(edit.date)}`].filter(Boolean).join("; ");
+    const said = [
+      qtyChanged && `${o.product} × ${q}, ${naira(v)}`,
+      dateChanged && `delivery date ${dmy(edit.date)}`,
+      giftsChanged && (edit.gifts ? "free gifts included" : "free gifts left out"),
+    ]
+      .filter(Boolean)
+      .join("; ");
     toast(
       <>
         {orderCode(o.id)}: <b>{said}</b>
@@ -97,6 +114,7 @@ export function OrdersTable({
       async () => {
         if (dateChanged) await changeDeliveryDate(o.id, o.delivery_date);
         if (qtyChanged) await updateQuantity(o.id, o.qty, o.order_value);
+        if (giftsChanged) await setWithGifts(o.id, o.with_gifts !== false);
         router.refresh();
       },
     );
@@ -179,6 +197,11 @@ export function OrdersTable({
                 <td data-l="Product">
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
                     {o.product} × {o.qty}
+                    {o.gifts && o.gifts.length > 0 && (
+                      <span className="tag" title={o.with_gifts === false ? "Free gifts left out" : o.gifts.map((g) => `${g.qty_per_unit * o.qty} ${g.name}`).join(", ")}>
+                        {o.with_gifts === false ? "no gifts" : `+ ${o.gifts.length} free gift${o.gifts.length > 1 ? "s" : ""}`}
+                      </span>
+                    )}
                     <button className="btn sm" type="button" onClick={() => openQty(o)} aria-label={`Edit ${code}`}>
                       Edit
                     </button>
@@ -262,6 +285,14 @@ export function OrdersTable({
                   {edit.order.status === "Delivered" ? " Stock and any draft remittance update to match." : ""}
                 </p>
               </div>
+              {edit.order.gifts && edit.order.gifts.length > 0 && (
+                <label className="small" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input type="checkbox" checked={edit.gifts} onChange={(e) => setEdit({ ...edit, gifts: e.target.checked })} />
+                  <span>
+                    Include free gifts: {edit.order.gifts.map((g) => `${g.qty_per_unit * Math.max(1, Math.round(toNum(edit.qty)) || 1)} ${g.name}`).join(" + ")}
+                  </span>
+                </label>
+              )}
             </div>
             <div className="dlg-f">
               <button className="btn" type="button" onClick={() => dlg.current?.close()}>

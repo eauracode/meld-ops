@@ -24,6 +24,10 @@ export type Merchant = {
 };
 
 export type Product = { id: string; merchant_id: string; name: string; price: number; stock: number };
+/** What comes free with each unit of a product (migration 008). */
+export type ProductGift = { product_id: string; gift_product_id: string; qty_per_unit: number };
+/** A gift as snapshotted on an order when it was saved. */
+export type OrderGift = { product_id: string; name: string; qty_per_unit: number };
 export type Rate = { merchant_id: string; area: string; rider_fee: number };
 /** partner: paid the rider fee per delivery. inhouse: salaried; Meld keeps the whole charge. */
 export type RiderKind = "partner" | "inhouse";
@@ -60,6 +64,9 @@ export type Order = {
   /** Rider pay owed: rider fee for partners, 0 when the rider was in-house when assigned (migration 006). */
   rider_cost?: number;
   inhouse?: boolean;
+  /** Free gifts snapshotted from the product (migration 008); left out of stock when with_gifts is false. */
+  gifts?: OrderGift[];
+  with_gifts?: boolean;
   payment: Payment;
   notes: string;
   rider_id: string | null;

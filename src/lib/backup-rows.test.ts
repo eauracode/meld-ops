@@ -101,6 +101,20 @@ describe("backup tabs", () => {
     expect(col("Rider paid")).toBe("12/11/2026");
   });
 
+  it("lists an order's free gifts scaled by quantity, or says they were left out", () => {
+    const gifts = [
+      { product_id: "g1", name: "Knife Sharpener", qty_per_unit: 1 },
+      { product_id: "g2", name: "Tray", qty_per_unit: 1 },
+    ];
+    const cell = (o: Record<string, unknown>) => {
+      const t = buildTabs({ ...data, orders: [{ ...data.orders[0], ...o }] }).find((x) => x.name === "Orders")!;
+      return t.rows[1][t.rows[0].indexOf("Free gifts")];
+    };
+    expect(cell({ qty: 2, gifts, with_gifts: true })).toBe("Knife Sharpener × 2, Tray × 2");
+    expect(cell({ gifts, with_gifts: false })).toBe("Left out");
+    expect(cell({})).toBe("");
+  });
+
   it("totals remittances with the remittance rules", () => {
     const row = tab("Remittances").rows[1];
     // received 23,500 − delivery 5,500 − failed 3,000 (50% of 6,000) − other 500

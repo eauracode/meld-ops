@@ -49,6 +49,8 @@ export type OrderInput = {
   raw_message: string;
   /** Station the stock comes from; left out before migration 005. */
   station_id?: string | null;
+  /** false leaves the product's free gifts out of this order; left out before migration 008. */
+  with_gifts?: boolean;
 };
 
 export type SaveResult =
@@ -80,6 +82,7 @@ export async function saveOrder(input: OrderInput, force = false): Promise<SaveR
     status: (STATUSES as readonly string[]).includes(input.status) ? (input.status as OrderStatus) : "Pending",
     raw_message: input.raw_message.slice(0, 4000),
     ...(input.station_id !== undefined ? { station_id: input.station_id || null } : {}),
+    ...(input.with_gifts !== undefined ? { with_gifts: Boolean(input.with_gifts) } : {}),
   };
 
   const missing: string[] = [];
@@ -173,6 +176,17 @@ export async function updateQuantity(id: number, qty: number | string, orderValu
   revalidatePath("/report");
   revalidatePath("/dashboard");
   revalidatePath("/remittance");
+  revalidatePath("/merchants");
+  return { ok: true };
+}
+
+/** Puts a product's free gifts on this order, or leaves them out; stock follows through orders_stock. */
+export async function setWithGifts(id: number, on: boolean): Promise<{ ok: boolean; error?: string }> {
+  const s = await actionSession();
+  const { data, error } = await s.supabase.from("orders").update({ with_gifts: on }).eq("id", id).select("id").maybeSingle();
+  if (error) return { ok: false, error: error.message };
+  if (!data) return { ok: false, error: "Order not found." };
+  revalidatePath("/orders");
   revalidatePath("/merchants");
   return { ok: true };
 }

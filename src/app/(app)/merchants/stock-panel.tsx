@@ -4,14 +4,39 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { useFeedback } from "@/components/feedback";
 import { dmy, toNum } from "@/lib/calc";
-import { orderCode, type Product, type Station, type StationStock, type StockMove } from "@/lib/types";
+import { orderCode, type Product, type ProductGift, type Station, type StationStock, type StockMove } from "@/lib/types";
 import { addStock, countStock, moveStock } from "@/app/actions/stock";
+import { setProductGifts } from "@/app/actions/settings";
 
 type Mode = "add" | "move" | "count";
 const TITLES: Record<Mode, string> = { add: "Add stock", move: "Move stock", count: "Count stock" };
 
-/** Stock per station for one merchant, with add / move / count. */
-export function StockPanel({ products, stations, stock, defaultStationId }: { products: Product[]; stations: Station[]; stock: StationStock[]; defaultStationId: string | null }) {
+/** Shows stock, in red with a hint when it has gone below zero (e.g. a gift handed out after it ran out). */
+function Units({ n }: { n: number }) {
+  return n < 0 ? (
+    <span style={{ color: "var(--danger)", fontWeight: 700 }} title="Below zero: add stock or count it">
+      {`−${Math.abs(n)}`}
+    </span>
+  ) : (
+    <>{n}</>
+  );
+}
+
+/** Stock per station for one merchant, with add / move / count, and the free gifts each product comes with. */
+export function StockPanel({
+  products,
+  stations,
+  stock,
+  gifts,
+  defaultStationId,
+}: {
+  products: Product[];
+  stations: Station[];
+  stock: StationStock[];
+  /** null until migration 008 is run: no gift features then */
+  gifts: ProductGift[] | null;
+  defaultStationId: string | null;
+}) {
   const router = useRouter();
   const { toast } = useFeedback();
   const dlg = useRef<HTMLDialogElement>(null);
@@ -56,6 +81,38 @@ export function StockPanel({ products, stations, stock, defaultStationId }: { pr
     router.refresh();
   };
 
+  const name = (id: string) => products.find((x) => x.id === id)?.name ?? "";
+  const giftsOf = (id: string) => (gifts ?? []).filter((g) => g.product_id === id);
+  const giftFor = (id: string) => (gifts ?? []).filter((g) => g.gift_product_id === id).map((g) => name(g.product_id));
+
+  // Free gifts editor: one row per gift, with units given per unit sold.
+  const giftDlg = useRef<HTMLDialogElement>(null);
+  const [giftForm, setGiftForm] = useState<{ product: string; rows: { gift: string; qty: string }[] }>({ product: "", rows: [] });
+  const openGifts = (p: Product) => {
+    const rows = giftsOf(p.id).map((g) => ({ gift: g.gift_product_id, qty: String(g.qty_per_unit) }));
+    setGiftForm({ product: p.id, rows: rows.length ? rows : [{ gift: "", qty: "1" }] });
+    giftDlg.current?.showModal();
+  };
+  const setRow = (i: number, v: Partial<{ gift: string; qty: string }>) =>
+    setGiftForm((f) => ({ ...f, rows: f.rows.map((r, j) => (j === i ? { ...r, ...v } : r)) }));
+  const saveGifts = async () => {
+    setBusy(true);
+    const rows = giftForm.rows.filter((r) => r.gift);
+    const r = await setProductGifts(
+      giftForm.product,
+      rows.map((x) => ({ gift_product_id: x.gift, qty_per_unit: x.qty })),
+    );
+    setBusy(false);
+    if (!r.ok) return toast(r.error);
+    giftDlg.current?.close();
+    toast(
+      rows.length
+        ? `${name(giftForm.product)} now comes with ${rows.map((x) => `${name(x.gift)} × ${Math.round(toNum(x.qty))}`).join(", ")}`
+        : `${name(giftForm.product)} has no free gifts`,
+    );
+    router.refresh();
+  };
+
   const product = products.find((x) => x.id === form.product);
   const have = product && form.mode === "move" ? qty(product.id, form.from) : null;
 
@@ -88,14 +145,26 @@ export function StockPanel({ products, stations, stock, defaultStationId }: { pr
                 <tr key={p.id}>
                   <td className="first" data-l="Product">
                     {p.name}
+                    {giftsOf(p.id).length > 0 && (
+                      <span className="small muted" style={{ display: "block" }}>
+                        Comes with {giftsOf(p.id).map((g) => `${name(g.gift_product_id)} × ${g.qty_per_unit}`).join(", ")} (free)
+                      </span>
+                    )}
+                    {giftFor(p.id).length > 0 && (
+                      <span className="small muted" style={{ display: "block" }}>
+                        Free gift with {giftFor(p.id).join(", ")}
+                      </span>
+                    )}
                   </td>
                   {cols.map((st) => (
                     <td key={st.id} data-l={st.name} className="num">
-                      {qty(p.id, st.id)}
+                      <Units n={qty(p.id, st.id)} />
                     </td>
                   ))}
                   <td data-l="Total" className="num">
-                    <b>{p.stock}</b>
+                    <b>
+                      <Units n={p.stock} />
+                    </b>
                   </td>
                   <td data-l="">
                     <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", flexWrap: "wrap" }}>
@@ -108,6 +177,11 @@ export function StockPanel({ products, stations, stock, defaultStationId }: { pr
                       <button className="btn sm" type="button" onClick={() => open("count", p)} disabled={!active.length}>
                         Count
                       </button>
+                      {gifts && products.length > 1 && (
+                        <button className="btn sm" type="button" onClick={() => openGifts(p)} aria-label={`Free gifts with ${p.name}`}>
+                          Free gifts
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -123,6 +197,71 @@ export function StockPanel({ products, stations, stock, defaultStationId }: { pr
           To move stock, add another station under Setup → Stations.
         </p>
       )}
+
+      <dialog ref={giftDlg} aria-labelledby="gift-title">
+        <div className="dlg-h">
+          <h2 id="gift-title">Free gifts with {name(giftForm.product)}</h2>
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveGifts();
+          }}
+        >
+          <div className="dlg-b" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <p className="small muted" style={{ margin: 0 }}>
+              Every order for {name(giftForm.product)} also takes these from stock when it’s delivered. One order can leave them out. Changes apply to new orders; past orders keep their gifts.
+            </p>
+            {giftForm.rows.map((r, i) => (
+              <div key={i} style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
+                <div className="field" style={{ flex: 1 }}>
+                  <label htmlFor={`gift-p-${i}`}>Gift</label>
+                  <select className="input" id={`gift-p-${i}`} value={r.gift} onChange={(e) => setRow(i, { gift: e.target.value })}>
+                    <option value="">Choose a product</option>
+                    {products
+                      .filter((x) => x.id !== giftForm.product && (x.id === r.gift || !giftForm.rows.some((o) => o.gift === x.id)))
+                      .map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="field" style={{ width: 110 }}>
+                  <label htmlFor={`gift-q-${i}`}>Per unit sold</label>
+                  <input className="input" id={`gift-q-${i}`} inputMode="numeric" value={r.qty} onChange={(e) => setRow(i, { qty: e.target.value })} />
+                </div>
+                <button
+                  className="btn sm"
+                  type="button"
+                  onClick={() => setGiftForm((f) => ({ ...f, rows: f.rows.filter((_, j) => j !== i) }))}
+                  aria-label={`Remove gift ${i + 1}`}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            {giftForm.rows.length < products.length - 1 && (
+              <button
+                className="btn sm"
+                type="button"
+                style={{ alignSelf: "flex-start" }}
+                onClick={() => setGiftForm((f) => ({ ...f, rows: [...f.rows, { gift: "", qty: "1" }] }))}
+              >
+                Add a gift
+              </button>
+            )}
+          </div>
+          <div className="dlg-f">
+            <button className="btn" type="button" onClick={() => giftDlg.current?.close()}>
+              Cancel
+            </button>
+            <button className="btn primary" type="submit" disabled={busy}>
+              Save gifts
+            </button>
+          </div>
+        </form>
+      </dialog>
 
       <dialog ref={dlg} aria-labelledby="stk-title">
         <div className="dlg-h">
@@ -269,7 +408,7 @@ export function StockHistory({ moves, stations, people }: { moves: StockMove[]; 
                     {m.kind === "moved" ? `${st(m.from_station)} → ${st(m.to_station)}` : st(m.to_station ?? m.from_station)}
                   </td>
                   <td data-l="Note" className="small">
-                    {m.order_id ? orderCode(m.order_id) : m.note || "—"}
+                    {m.order_id ? (m.note ? `${m.note} · ${orderCode(m.order_id)}` : orderCode(m.order_id)) : m.note || "—"}
                   </td>
                   <td data-l="By" className="small">
                     {m.created_by ? (people[m.created_by] ?? "—") : m.order_id ? "Order status" : "—"}

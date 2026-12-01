@@ -1,7 +1,7 @@
 import { requireAdmin } from "@/lib/session";
-import { defaultStation, loadStations } from "@/lib/stations";
+import { defaultStation, loadGifts, loadStations } from "@/lib/stations";
 import { MerchantSettings, AddMerchantButton } from "./merchant-settings";
-import type { Product, Rate, StationStock, StockMove } from "@/lib/types";
+import type { Product, ProductGift, Rate, StationStock, StockMove } from "@/lib/types";
 
 export const metadata = { title: "Merchant settings · Meld Ops" };
 
@@ -38,7 +38,12 @@ export default async function MerchantsPage() {
   let stock: StationStock[] = [];
   let moves: StockMove[] = [];
   let people: Record<string, string> = {};
+  let gifts: ProductGift[] | null = null;
   if (stations) {
+    gifts = await loadGifts(
+      supabase,
+      productList.map((x) => x.id),
+    );
     const [{ data: s }, { data: m }, { data: p }] = await Promise.all([
       supabase
         .from("station_stock")
@@ -70,6 +75,7 @@ export default async function MerchantsPage() {
       stock={stock}
       moves={moves}
       people={people}
+      gifts={gifts}
       defaultStationId={defaultStationId}
     />
   );

@@ -7,7 +7,7 @@ import { StatusPill } from "@/components/status-pill";
 import { useFeedback } from "@/components/feedback";
 import { STATUSES, charged, dmy, isValidPhone, markup, naira, normalisePhone, toNum } from "@/lib/calc";
 import type { Draft } from "@/lib/extract";
-import { riderLabel, type Merchant, type Order, type Product, type Rider, type Station } from "@/lib/types";
+import { riderLabel, type Merchant, type Order, type Product, type ProductGift, type Rider, type Station, type StationStock } from "@/lib/types";
 import { deleteOrder, extract, saveOrder, type OrderInput } from "@/app/actions/orders";
 
 type Form = Omit<Draft, "order_value" | "rider_fee"> & {
@@ -18,6 +18,8 @@ type Form = Omit<Draft, "order_value" | "rider_fee"> & {
   station_id: string;
   contact_customer: boolean;
   status: string;
+  /** Free gifts go out with this order (unticked = leave them out). */
+  with_gifts: boolean;
 };
 type ErrKind = "empty" | "busy" | "timeout" | "failed" | "config";
 
@@ -45,6 +47,7 @@ function blank(today: string, pickup: string, station: string): Form {
     station_id: station,
     contact_customer: true,
     status: "Pending",
+    with_gifts: true,
   };
 }
 
@@ -56,6 +59,8 @@ export function NewOrder({
   riders,
   todays,
   stations,
+  gifts,
+  stock,
   defaultStationId,
 }: {
   merchant: Merchant;
@@ -66,6 +71,9 @@ export function NewOrder({
   todays: Pick<Order, "id" | "customer" | "area" | "product" | "qty" | "order_value" | "status">[];
   /** null until migration 005 is run: no station field then */
   stations: Station[] | null;
+  /** Free-gift rules for this merchant's products (empty before migration 008). */
+  gifts: ProductGift[];
+  stock: StationStock[];
   defaultStationId: string | null;
 }) {
   const activeStations = (stations ?? []).filter((s) => s.active);
@@ -142,6 +150,7 @@ export function NewOrder({
         status: form.status,
         raw_message: paste,
         ...(stations ? { station_id: form.station_id || null } : {}),
+        ...(gifts.length ? { with_gifts: form.with_gifts } : {}),
       };
       try {
         // A duplicate warning the user overrides sends the same order again with force.
@@ -299,7 +308,7 @@ export function NewOrder({
             </div>
           </section>
           {form && (
-            <ReviewForm form={form} set={set} areas={areas} rates={rates} products={products} riders={riders} stations={stations ? activeStations : null} pickupFor={pickupFor} saving={saving} onSave={() => doSave()} onDiscard={() => { setForm(null); pasteRef.current?.focus(); }} />
+            <ReviewForm form={form} set={set} areas={areas} rates={rates} products={products} gifts={gifts} stock={stock} riders={riders} stations={stations ? activeStations : null} pickupFor={pickupFor} saving={saving} onSave={() => doSave()} onDiscard={() => { setForm(null); pasteRef.current?.focus(); }} />
           )}
         </div>
         <aside className="panel recent" aria-labelledby="todayH">
@@ -382,6 +391,8 @@ function ReviewForm({
   areas,
   rates,
   products,
+  gifts,
+  stock,
   riders,
   stations,
   pickupFor,
@@ -394,6 +405,8 @@ function ReviewForm({
   areas: string[];
   rates: Record<string, number>;
   products: Product[];
+  gifts: ProductGift[];
+  stock: StationStock[];
   riders: Rider[];
   /** Active stations; null hides the field (before migration 005). */
   stations: Station[] | null;
@@ -406,6 +419,14 @@ function ReviewForm({
   const phone = normalisePhone(form.phone);
   const phoneBad = form.phone !== "" && !isValidPhone(phone);
   const notOnCard = form.area === NOT_ON_CARD;
+  // Free gifts that go out with the chosen product, and any the station is short of.
+  const chosen = products.find((p) => p.name.toLowerCase() === form.product.trim().toLowerCase());
+  const nameOf = (id: string) => products.find((p) => p.id === id)?.name ?? "";
+  const myGifts = chosen ? gifts.filter((g) => g.product_id === chosen.id) : [];
+  const units = Math.max(1, Number(form.qty) || 1);
+  const short = myGifts
+    .map((g) => ({ name: nameOf(g.gift_product_id), need: g.qty_per_unit * units, have: stock.find((s) => s.product_id === g.gift_product_id && s.station_id === form.station_id)?.qty ?? 0 }))
+    .filter((g) => form.station_id && g.have < g.need);
   const src = !form.fee_from_rate_card
     ? form.rider_fee
       ? "Entered by hand"
@@ -508,6 +529,21 @@ function ReviewForm({
                 </option>
               ))}
             </datalist>
+            {myGifts.length > 0 && (
+              <div className="small" style={{ marginTop: 6 }}>
+                <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input type="checkbox" checked={form.with_gifts} onChange={(e) => set("with_gifts", e.target.checked)} />
+                  <span>
+                    Include free gifts: {myGifts.map((g) => `${g.qty_per_unit * units} ${nameOf(g.gift_product_id)}`).join(" + ")}
+                  </span>
+                </label>
+                {form.with_gifts && short.length > 0 && (
+                  <p className="err" style={{ margin: "4px 0 0" }}>
+                    Not enough at this station: {short.map((g) => `${g.name} (${g.have} left, ${g.need} needed)`).join(", ")}. The order still saves; restock or count it on Merchant settings.
+                  </p>
+                )}
+              </div>
+            )}
           </Field>
           <div className="grid2" style={{ gap: 14 }}>
             <Field k="qty" label="Quantity" form={form}>

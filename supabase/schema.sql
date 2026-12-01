@@ -120,7 +120,8 @@ create index orders_status_date on public.orders (status, delivery_date);
 
 -- Delivered orders take their quantity out of the product's stock; moving off Delivered puts it back.
 -- Replaced by migrations/005_stations_and_backup.sql (stock per station); run that after this file,
--- then migrations/006_rider_types.sql (in-house vs partner riders).
+-- then migrations/006_rider_types.sql (in-house vs partner riders), 007_merchant_bank.sql (bank details)
+-- and 008_product_gifts.sql (free gifts that leave stock with a product).
 create function public.orders_stock() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin

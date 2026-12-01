@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { useFeedback } from "@/components/feedback";
 import { charged, naira, toNum } from "@/lib/calc";
-import type { Merchant, Product, Rate, Station, StationStock, StockMove } from "@/lib/types";
+import type { Merchant, Product, ProductGift, Rate, Station, StationStock, StockMove } from "@/lib/types";
 import { addMerchant, deleteProduct, deleteRate, saveMerchant, setRate, upsertProduct } from "@/app/actions/settings";
 import { setDefaultStation } from "@/app/actions/stock";
 import { StockHistory, StockPanel } from "./stock-panel";
@@ -70,6 +70,7 @@ export function MerchantSettings({
   stock,
   moves,
   people,
+  gifts,
   defaultStationId,
 }: {
   merchant: Merchant;
@@ -80,6 +81,8 @@ export function MerchantSettings({
   stock: StationStock[];
   moves: StockMove[];
   people: Record<string, string>;
+  /** Free-gift rules; null until migration 008 is run */
+  gifts: ProductGift[] | null;
   defaultStationId: string | null;
 }) {
   const router = useRouter();
@@ -314,7 +317,7 @@ export function MerchantSettings({
 
           {stations ? (
             <>
-              <StockPanel products={products} stations={stations} stock={stock} defaultStationId={defaultStationId} />
+              <StockPanel products={products} stations={stations} stock={stock} gifts={gifts} defaultStationId={defaultStationId} />
               <StockHistory moves={moves} stations={stations} people={people} />
             </>
           ) : (

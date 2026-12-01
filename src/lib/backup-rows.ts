@@ -35,6 +35,14 @@ export function lagosTime(iso: unknown): string {
   return `${dmy(day)} ${time}`;
 }
 
+/** "Knife Sharpener × 1, Tray × 1" for an order's free gifts (scaled by its quantity), or "Left out". */
+function giftCell(o: Rec): string {
+  const gifts = Array.isArray(o.gifts) ? (o.gifts as Rec[]) : [];
+  if (!gifts.length) return "";
+  if (o.with_gifts === false) return "Left out";
+  return gifts.map((g) => `${s(g.name)} × ${n(g.qty_per_unit) * n(o.qty)}`).join(", ");
+}
+
 const lookup = (rows: Rec[], label: (r: Rec) => string) => {
   const m = new Map(rows.map((r) => [s(r.id), label(r)]));
   return (id: unknown) => (id ? (m.get(s(id)) ?? "") : "");
@@ -54,7 +62,7 @@ export function buildTabs(d: BackupData, now: Date = new Date()): Tab[] {
   const orders: Tab = {
     name: "Orders",
     rows: [
-      ["Order", "Delivery date", "Merchant", "Customer", "Phone", "Address", "Area", "Station", "Pickup", "Product", "Qty", "Order value", "Rider fee", "Amount charged", "Rider pay owed", "Revenue", "Payment", "Status", "Rider", "Rider type", "Rider paid", "Notes", "Created"],
+      ["Order", "Delivery date", "Merchant", "Customer", "Phone", "Address", "Area", "Station", "Pickup", "Product", "Qty", "Order value", "Rider fee", "Amount charged", "Rider pay owed", "Revenue", "Payment", "Status", "Rider", "Rider type", "Rider paid", "Free gifts", "Notes", "Created"],
       ...[...d.orders]
         .sort((a, b) => n(a.id) - n(b.id))
         .map((o) => [
@@ -80,6 +88,7 @@ export function buildTabs(d: BackupData, now: Date = new Date()): Tab[] {
           rider(o.rider_id),
           o.rider_id ? (o.inhouse ? "In-house" : "Partner") : "",
           o.rider_payout_id ? paidAt(o.rider_payout_id) || "Yes" : o.rider_id && o.inhouse ? "Salaried" : "",
+          giftCell(o),
           s(o.notes),
           lagosTime(o.created_at),
         ]),
