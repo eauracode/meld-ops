@@ -72,6 +72,32 @@ export function isValidPhone(p: string): boolean {
   return PHONE_RE.test(p);
 }
 
+/** Lower case with spaces squeezed, for comparing customer names. */
+export const normName = (s: string | null | undefined) => String(s ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+
+/** How far back a finished order still counts as a possible duplicate. */
+export const DUPLICATE_DAYS = 7;
+
+/**
+ * Whether an earlier order of the same merchant looks like the one being added: the same phone or the
+ * same customer name, logged in the last DUPLICATE_DAYS days or still open (pending, out, rescheduled).
+ * Returns what matched, or null.
+ */
+export function isLikelyDuplicate(
+  incoming: { phone: string; customer: string },
+  earlier: { phone: string; customer: string; status: string; created_at: string },
+  now: Date = new Date(),
+): "phone" | "name" | null {
+  const recent = now.getTime() - new Date(earlier.created_at).getTime() <= DUPLICATE_DAYS * 86_400_000;
+  const open = (ATTENTION_STATUSES as readonly string[]).includes(earlier.status);
+  if (!recent && !open) return null;
+  const phone = normalisePhone(incoming.phone);
+  if (phone && phone === normalisePhone(earlier.phone)) return "phone";
+  const name = normName(incoming.customer);
+  if (name && name === normName(earlier.customer)) return "name";
+  return null;
+}
+
 /** Remittance line type set from the order: failed/returned status wins, then "waybill" in the name. */
 export function autoLineType(status: string, customer: string): LineType {
   if (/fail|return/i.test(status)) return "Failed";

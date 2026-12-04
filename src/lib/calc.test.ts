@@ -4,6 +4,7 @@ import {
   STATUSES,
   addDays,
   autoLineType,
+  isLikelyDuplicate,
   charged,
   dmy,
   lagosToday,
@@ -163,6 +164,30 @@ describe("overview dashboard", () => {
     expect(s.trend.map((t) => t.key)).toEqual(["2026-01", "2026-02", "2026-03"]);
     expect(change(150, 100)).toBe(0.5);
     expect(change(5, 0)).toBeNull();
+  });
+});
+
+describe("duplicate orders", () => {
+  const now = new Date("2026-12-04T10:00:00Z");
+  const earlier = (o: Partial<{ phone: string; customer: string; status: string; created_at: string }>) => ({
+    phone: "08033069466",
+    customer: "Michael Ogunkoya",
+    status: "Out for delivery",
+    created_at: "2026-12-04T08:59:55Z",
+    ...o,
+  });
+  it("matches the same phone even when the address or name differs", () => {
+    expect(isLikelyDuplicate({ phone: "+234 803 306 9466", customer: "M. O." }, earlier({}), now)).toBe("phone");
+  });
+  it("matches the same name in any case or spacing", () => {
+    expect(isLikelyDuplicate({ phone: "08011111111", customer: "  michael   OGUNKOYA " }, earlier({}), now)).toBe("name");
+  });
+  it("ignores finished orders older than 7 days, but not open ones", () => {
+    expect(isLikelyDuplicate({ phone: "08033069466", customer: "x" }, earlier({ status: "Delivered", created_at: "2026-11-24T10:00:00Z" }), now)).toBeNull();
+    expect(isLikelyDuplicate({ phone: "08033069466", customer: "x" }, earlier({ status: "Pending", created_at: "2026-11-24T10:00:00Z" }), now)).toBe("phone");
+  });
+  it("needs a phone or name in common", () => {
+    expect(isLikelyDuplicate({ phone: "08011111111", customer: "Someone Else" }, earlier({}), now)).toBeNull();
   });
 });
 

@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { PAYMENTS, STATUSES, isValidPhone, normalisePhone, toNum, type OrderStatus, type Payment } from "@/lib/calc";
+import { PAYMENTS, STATUSES, isLikelyDuplicate, isValidPhone, normalisePhone, toNum, type OrderStatus, type Payment } from "@/lib/calc";
 import { extractOrder, type ExtractResult } from "@/lib/extract";
 import { actionSession } from "@/lib/session";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -53,10 +53,23 @@ export type OrderInput = {
   with_gifts?: boolean;
 };
 
+export type Duplicate = {
+  code: string;
+  customer: string;
+  date: string;
+  product: string;
+  qty: number;
+  status: string;
+  /** When it was logged (ISO) and by whom. */
+  created_at: string;
+  by: string;
+  matched: "phone" | "name";
+};
+
 export type SaveResult =
   | { ok: true; id: number; code: string }
   | { ok: false; error: string }
-  | { ok: false; duplicate: { code: string; date: string; product: string; qty: number; status: string } };
+  | { ok: false; duplicates: Duplicate[] };
 
 export async function saveOrder(input: OrderInput, force = false): Promise<SaveResult> {
   const s = await actionSession();
@@ -95,21 +108,8 @@ export async function saveOrder(input: OrderInput, force = false): Promise<SaveR
   if (missing.length) return { ok: false, error: `Add ${missing.join(", ")} before saving.` };
 
   if (!force) {
-    const { data: dup } = await s.supabase
-      .from("orders")
-      .select("id,delivery_date,product,qty,status")
-      .eq("merchant_id", row.merchant_id)
-      .ilike("customer", row.customer.replace(/[%_\\]/g, "\\$&"))
-      .ilike("address", row.address.replace(/[%_\\]/g, "\\$&"))
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (dup) {
-      return {
-        ok: false,
-        duplicate: { code: orderCode(dup.id), date: dup.delivery_date, product: dup.product, qty: dup.qty, status: dup.status },
-      };
-    }
+    const duplicates = await findDuplicates(s.supabase, row);
+    if (duplicates.length) return { ok: false, duplicates };
   }
 
   const { data, error } = await s.supabase.from("orders").insert(row).select("id").single();
@@ -117,6 +117,52 @@ export async function saveOrder(input: OrderInput, force = false): Promise<SaveR
   revalidatePath("/new");
   revalidatePath("/orders");
   return { ok: true, id: data.id, code: orderCode(data.id) };
+}
+
+/**
+ * Earlier orders of the same merchant that look like this one: same phone or same customer name,
+ * logged in the last 7 days or still open (see isLikelyDuplicate). Newest first, at most 3.
+ */
+async function findDuplicates(
+  supabase: Awaited<ReturnType<typeof actionSession>>["supabase"],
+  row: { merchant_id: string; phone: string; customer: string },
+): Promise<Duplicate[]> {
+  // Names are matched loosely here (any spacing) and exactly in isLikelyDuplicate.
+  const words = row.customer.replace(/[%_,().*\\"]/g, " ").trim().split(/\s+/).filter(Boolean);
+  const ors = [`phone.eq.${row.phone}`];
+  if (words.length) ors.push(`customer.ilike.${words.join("*")}`);
+  const { data } = await supabase
+    .from("orders")
+    .select("id,customer,phone,delivery_date,product,qty,status,created_at,created_by")
+    .eq("merchant_id", row.merchant_id)
+    .or(ors.join(","))
+    .order("created_at", { ascending: false })
+    .limit(50);
+  const now = new Date();
+  const hits = (data ?? [])
+    .map((o) => ({ o, matched: isLikelyDuplicate(row, o, now) }))
+    .filter((x): x is { o: (typeof x)["o"]; matched: "phone" | "name" } => x.matched !== null)
+    .slice(0, 3);
+  if (!hits.length) return [];
+
+  // Staff can only read their own profile, so names come through the secret key.
+  const ids = [...new Set(hits.map((h) => h.o.created_by).filter(Boolean))] as string[];
+  const { data: people } = ids.length ? await createAdminClient().from("profiles").select("id,name,email").in("id", ids) : { data: [] };
+  const who = (id: string | null) => {
+    const p = (people ?? []).find((x) => x.id === id);
+    return p ? (p.name as string) || (p.email as string) : "";
+  };
+  return hits.map(({ o, matched }) => ({
+    code: orderCode(o.id),
+    customer: o.customer,
+    date: o.delivery_date,
+    product: o.product,
+    qty: o.qty,
+    status: o.status,
+    created_at: o.created_at,
+    by: who(o.created_by),
+    matched,
+  }));
 }
 
 export async function deleteOrder(id: number): Promise<{ ok: boolean; error?: string }> {

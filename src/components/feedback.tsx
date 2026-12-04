@@ -3,11 +3,13 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 type Toast = { id: number; body: ReactNode; undo?: () => void };
-type Confirm = { title: string; body: ReactNode; ok: string; danger?: boolean; resolve: (ok: boolean) => void };
+type ConfirmOpts = { title: string; body: ReactNode; ok: string; danger?: boolean; /** Label for the second button (default Cancel). */ cancel?: string };
+type Confirm = ConfirmOpts & { resolve: (ok: boolean | null) => void };
 
 type Feedback = {
   toast: (body: ReactNode, undo?: () => void) => void;
-  confirm: (opts: { title: string; body: ReactNode; ok: string; danger?: boolean }) => Promise<boolean>;
+  /** true = the main button, false = the second button, null = closed with Esc (neither). */
+  confirm: (opts: ConfirmOpts) => Promise<boolean | null>;
 };
 
 const Ctx = createContext<Feedback | null>(null);
@@ -32,7 +34,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const confirm = useCallback<Feedback["confirm"]>(
-    (opts) => new Promise<boolean>((resolve) => setPending({ ...opts, resolve })),
+    (opts) => new Promise<boolean | null>((resolve) => setPending({ ...opts, resolve })),
     [],
   );
 
@@ -40,7 +42,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
     if (pending && dlg.current && !dlg.current.open) dlg.current.showModal();
   }, [pending]);
 
-  const close = (ok: boolean) => {
+  const close = (ok: boolean | null) => {
     pending?.resolve(ok);
     dlg.current?.close();
     setPending(null);
@@ -49,18 +51,18 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={{ toast, confirm }}>
       {children}
-      <dialog ref={dlg} aria-labelledby="confirm-title" onCancel={() => close(false)}>
+      <dialog ref={dlg} aria-labelledby="confirm-title" onCancel={() => close(null)}>
         {pending && (
           <>
             <div className="dlg-h">
               <h2 id="confirm-title">{pending.title}</h2>
             </div>
             <div className="dlg-b">
-              <p>{pending.body}</p>
+              <div>{pending.body}</div>
             </div>
             <div className="dlg-f">
               <button className="btn" type="button" onClick={() => close(false)}>
-                Cancel
+                {pending.cancel ?? "Cancel"}
               </button>
               <button className={`btn ${pending.danger ? "danger" : "primary"}`} type="button" onClick={() => close(true)} autoFocus>
                 {pending.ok}

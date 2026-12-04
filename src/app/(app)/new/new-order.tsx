@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Icon } from "@/components/icons";
 import { StatusPill } from "@/components/status-pill";
 import { useFeedback } from "@/components/feedback";
-import { STATUSES, charged, dmy, isValidPhone, markup, naira, normalisePhone, toNum } from "@/lib/calc";
+import { STATUSES, addDays, charged, dmy, isValidPhone, lagosToday, markup, naira, normalisePhone, toNum } from "@/lib/calc";
 import type { Draft } from "@/lib/extract";
 import { riderLabel, type Merchant, type Order, type Product, type ProductGift, type Rider, type Station, type StationStock } from "@/lib/types";
 import { deleteOrder, extract, saveOrder, type OrderInput } from "@/app/actions/orders";
@@ -25,6 +25,15 @@ type ErrKind = "empty" | "busy" | "timeout" | "failed" | "config";
 
 const NOT_ON_CARD = "__none";
 const MARKUP_HELP = "Rider fee + markup: under ₦3,000 adds ₦2,000; ₦3,000–4,999 adds ₦1,500; ₦5,000 and over adds ₦1,000";
+/** "today at 09:59", "yesterday at 18:20" or "on 02/12/2026 at 11:05", in Lagos time. */
+function loggedAt(iso: string): string {
+  const t = new Date(iso);
+  const day = t.toLocaleDateString("en-CA", { timeZone: "Africa/Lagos" });
+  const time = t.toLocaleTimeString("en-GB", { timeZone: "Africa/Lagos", hour: "2-digit", minute: "2-digit" });
+  const today = lagosToday();
+  return day === today ? `today at ${time}` : day === addDays(today, -1) ? `yesterday at ${time}` : `on ${dmy(day)} at ${time}`;
+}
+
 const fmt = (v: string) => (v === "" ? "" : toNum(v).toLocaleString("en-NG"));
 
 function blank(today: string, pickup: string, station: string): Form {
@@ -155,18 +164,33 @@ export function NewOrder({
       try {
         // A duplicate warning the user overrides sends the same order again with force.
         let r = await saveOrder(input, false);
-        if (!r.ok && "duplicate" in r) {
-          const d = r.duplicate;
-          const again = await confirm({
-            title: "Possible duplicate",
+        if (!r.ok && "duplicates" in r) {
+          const [d, ...more] = r.duplicates;
+          const choice = await confirm({
+            title: "Duplicate order",
             body: (
               <>
-                {form.customer} at this address already has order <b>{d.code}</b> from {dmy(d.date)} ({d.product} × {d.qty}, {d.status}).
+                <p style={{ marginTop: 0 }}>
+                  This looks like a duplicate of <b>{d.code}</b>: {d.customer}, {d.product} × {d.qty}, delivery {dmy(d.date)}, {d.status}. Logged
+                  {d.by ? ` by ${d.by}` : ""} {loggedAt(d.created_at)} ({d.matched === "phone" ? "same phone number" : "same customer name"}).
+                </p>
+                {more.length > 0 && <p className="small muted">Also similar: {more.map((m) => `${m.code} (${dmy(m.date)}, ${m.status})`).join(", ")}.</p>}
+                <p className="small muted" style={{ marginBottom: 0 }}>
+                  Remove it to throw this new order away, or add it if it really is a separate order.
+                </p>
               </>
             ),
-            ok: "Save anyway",
+            ok: "Add anyway",
+            cancel: "Remove duplicate",
           });
-          if (!again) return;
+          if (choice === null) return; // closed: keep the form for editing
+          if (!choice) {
+            setForm(null);
+            setPaste("");
+            pasteRef.current?.focus();
+            toast(`Duplicate removed. ${d.code} is unchanged.`);
+            return;
+          }
           r = await saveOrder(input, true);
         }
         if (r.ok) {
