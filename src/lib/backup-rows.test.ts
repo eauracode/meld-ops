@@ -115,6 +115,19 @@ describe("backup tabs", () => {
     expect(cell({})).toBe("");
   });
 
+  it("explains deleted order numbers", () => {
+    const t = buildTabs({
+      ...data,
+      profiles: [{ id: "u1", name: "Emmanuel", email: "" }],
+      deletedOrders: [{ order_id: 1052, merchant_id: "m1", delivery_date: "2026-12-04", customer: "Michael", product: "Pill Organizer", qty: 1, order_value: 23500, status: "Pending", reason: "Duplicate of MLD-1053", deleted_by: "u1", deleted_at: "2026-12-04T09:17:00Z" }],
+    }).find((x) => x.name === "Deleted orders")!;
+    const col = (name: string) => t.rows[1][t.rows[0].indexOf(name)];
+    expect(col("Order")).toBe("MLD-1052");
+    expect(col("Deleted")).toBe("04/12/2026 10:17");
+    expect(col("Deleted by")).toBe("Emmanuel");
+    expect(col("Reason")).toBe("Duplicate of MLD-1053");
+  });
+
   it("totals remittances with the remittance rules", () => {
     const row = tab("Remittances").rows[1];
     // received 23,500 − delivery 5,500 − failed 3,000 (50% of 6,000) − other 500
@@ -130,7 +143,7 @@ describe("backup tabs", () => {
   it("lists row counts on the About tab and works with no data", () => {
     const about = buildTabs(empty).find((t) => t.name === "About")!;
     expect(about.rows.find((r) => r[0] === "Orders")).toEqual(["Orders", 0]);
-    expect(buildTabs(empty)).toHaveLength(11);
+    expect(buildTabs(empty)).toHaveLength(12);
   });
 
   it("formats times in Lagos", () => {

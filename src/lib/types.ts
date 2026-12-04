@@ -28,6 +28,19 @@ export type Product = { id: string; merchant_id: string; name: string; price: nu
 export type ProductGift = { product_id: string; gift_product_id: string; qty_per_unit: number };
 /** A gift as snapshotted on an order when it was saved. */
 export type OrderGift = { product_id: string; name: string; qty_per_unit: number };
+/** A deleted order, kept so its missing number can be explained (migration 009). */
+export type DeletedOrder = {
+  order_id: number;
+  delivery_date: string | null;
+  customer: string;
+  product: string;
+  qty: number;
+  order_value: number;
+  status: string;
+  reason: string;
+  deleted_by: string | null;
+  deleted_at: string;
+};
 export type Rate = { merchant_id: string; area: string; rider_fee: number };
 /** partner: paid the rider fee per delivery. inhouse: salaried; Meld keeps the whole charge. */
 export type RiderKind = "partner" | "inhouse";

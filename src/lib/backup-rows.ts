@@ -19,6 +19,8 @@ export type BackupData = {
   stations: Rec[];
   stationStock: Rec[];
   stockMoves: Rec[];
+  /** Deleted orders (migration 009); empty before it. */
+  deletedOrders?: Rec[];
   profiles: Rec[];
 };
 
@@ -199,7 +201,29 @@ export function buildTabs(d: BackupData, now: Date = new Date()): Tab[] {
 
   const stations: Tab = { name: "Stations", rows: [["Station", "Address", "Active"], ...d.stations.map((st) => [s(st.name), s(st.address), st.active ? "Yes" : "No"])] };
 
-  const data = [orders, remittances, remittanceLines, merchants, stock, stockLog, riders, riderPayments, rates, stations];
+  const deleted: Tab = {
+    name: "Deleted orders",
+    rows: [
+      ["Order", "Deleted", "Deleted by", "Reason", "Merchant", "Delivery date", "Customer", "Product", "Qty", "Order value", "Status when deleted"],
+      ...[...(d.deletedOrders ?? [])]
+        .sort((a, b) => n(a.order_id) - n(b.order_id))
+        .map((x) => [
+          orderCode(n(x.order_id)),
+          lagosTime(x.deleted_at),
+          person(x.deleted_by),
+          s(x.reason),
+          merchant(x.merchant_id),
+          dmy(s(x.delivery_date)),
+          s(x.customer),
+          s(x.product),
+          n(x.qty),
+          n(x.order_value),
+          s(x.status),
+        ]),
+    ],
+  };
+
+  const data = [orders, remittances, remittanceLines, merchants, stock, stockLog, riders, riderPayments, rates, stations, deleted];
   const about: Tab = {
     name: "About",
     rows: [

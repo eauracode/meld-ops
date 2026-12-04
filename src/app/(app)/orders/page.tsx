@@ -4,7 +4,8 @@ import { ATTENTION_STATUSES, STATUSES, dmy, lagosToday } from "@/lib/calc";
 import { NoMerchant } from "@/components/no-merchant";
 import { OrdersTable } from "./orders-table";
 import { OrderFilters } from "./order-filters";
-import type { Order, Rider } from "@/lib/types";
+import { DeletedOrders } from "./deleted-orders";
+import type { DeletedOrder, Order, Rider } from "@/lib/types";
 
 export const metadata = { title: "Orders · Meld Ops" };
 
@@ -61,6 +62,24 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     overdue,
   ]);
   const list = (orders ?? []) as Order[];
+
+  // Admins see the merchant's deleted orders (migration 009; hidden before it).
+  let deleted: DeletedOrder[] = [];
+  let people: Record<string, string> = {};
+  if (profile.role === "admin") {
+    const { data: d, error } = await supabase
+      .from("deleted_orders")
+      .select("order_id,delivery_date,customer,product,qty,order_value,status,reason,deleted_by,deleted_at")
+      .eq("merchant_id", merchant.id)
+      .order("deleted_at", { ascending: false })
+      .limit(100);
+    if (!error && d?.length) {
+      deleted = d as DeletedOrder[];
+      const ids = [...new Set(deleted.map((x) => x.deleted_by).filter(Boolean))] as string[];
+      const { data: p } = ids.length ? await supabase.from("profiles").select("id,name,email").in("id", ids) : { data: [] };
+      people = Object.fromEntries((p ?? []).map((x) => [x.id as string, (x.name as string) || (x.email as string)]));
+    }
+  }
   const attention = (late ?? []) as Order[];
   const merchantNames = Object.fromEntries(merchants.map((m) => [m.id, m.name]));
 
@@ -112,6 +131,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           {list.length === 500 ? " (showing the latest 500)" : ""}
         </p>
       )}
+      <DeletedOrders rows={deleted} people={people} />
     </>
   );
 }

@@ -21,7 +21,7 @@ export async function runBackup(): Promise<BackupResult> {
 
   let result: BackupResult;
   try {
-    const [orders, merchants, products, rates, riders, remittances, remittanceLines, riderPayouts, stations, stationStock, stockMoves, profiles] = await Promise.all([
+    const [orders, merchants, products, rates, riders, remittances, remittanceLines, riderPayouts, stations, stationStock, stockMoves, profiles, deletedOrders] = await Promise.all([
       all("orders", "id"),
       all("merchants", "name"),
       all("products", "name"),
@@ -34,8 +34,9 @@ export async function runBackup(): Promise<BackupResult> {
       optional("station_stock", "product_id"),
       optional("stock_moves", "created_at"),
       all("profiles", "name"),
+      optional("deleted_orders", "order_id"),
     ]);
-    const data: BackupData = { orders, merchants, products, rates, riders, remittances, remittanceLines, riderPayouts, stations, stationStock, stockMoves, profiles };
+    const data: BackupData = { orders, merchants, products, rates, riders, remittances, remittanceLines, riderPayouts, stations, stationStock, stockMoves, profiles, deletedOrders };
     const tabs = buildTabs(data);
     await writeTabs(cfg, tabs);
     result = { ok: true, rows: tabs.reduce((n, t) => n + t.rows.length - 1, 0) };

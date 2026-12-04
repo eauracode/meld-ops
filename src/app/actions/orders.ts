@@ -165,12 +165,20 @@ async function findDuplicates(
   }));
 }
 
-export async function deleteOrder(id: number): Promise<{ ok: boolean; error?: string }> {
+/**
+ * Deletes an order. The database copies it into deleted_orders (migration 009) with who and when;
+ * `reason` is added here, so the gap in the order numbers is explained.
+ */
+export async function deleteOrder(id: number, reason = ""): Promise<{ ok: boolean; error?: string }> {
   const s = await actionSession();
-  const { error } = await s.supabase.from("orders").delete().eq("id", id);
+  const { data, error } = await s.supabase.from("orders").delete().eq("id", id).select("id");
+  if (!error && data?.length && reason.trim()) {
+    // deleted_orders has no write policy for staff; before migration 009 this simply does nothing.
+    await createAdminClient().from("deleted_orders").update({ reason: reason.trim().slice(0, 500) }).eq("order_id", id);
+  }
   revalidatePath("/new");
   revalidatePath("/orders");
-  return error ? { ok: false, error: error.message } : { ok: true };
+  return error ? { ok: false, error: error.message } : data?.length ? { ok: true } : { ok: false, error: "Order not found." };
 }
 
 export async function updateOrder(

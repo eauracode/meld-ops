@@ -203,7 +203,7 @@ export function NewOrder({
               Order <b>{r.code}</b> saved
             </>,
             async () => {
-              const d = await deleteOrder(r.id);
+              const d = await deleteOrder(r.id, "Undone straight after saving");
               router.refresh();
               toast(d.ok ? `Order ${r.code} removed` : `Couldn’t remove ${r.code}: ${d.error}`);
             },
