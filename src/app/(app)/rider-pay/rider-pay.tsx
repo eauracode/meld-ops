@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFeedback } from "@/components/feedback";
 import { dmy, lagosToday, naira, toNum } from "@/lib/calc";
 import { payOrder, payRider, setRiderFee, undoPayout } from "@/app/actions/rider-pay";
@@ -50,11 +50,58 @@ export function RiderPay({
   };
   const go = (next: Partial<F>) => router.replace(href(next), { scroll: false });
 
-  const shown = f.rider ? totals.filter((t) => t.riderId === f.rider) : totals;
+  // Pay just typed: shown at once, and Mark paid waits for its save, so confirmations never show an old amount.
+  const [fees, setFees] = useState<Record<number, number>>({});
+  // The same edits, readable inside Mark paid after a save that finished since the last render.
+  const feesRef = useRef<Record<number, number>>({});
+  const noteFee = (id: number, n: number) => {
+    feesRef.current = { ...feesRef.current, [id]: n };
+    setFees(feesRef.current);
+  };
+  const [saving, setSaving] = useState<Record<number, boolean>>({});
+  const pending = useRef(new Map<number, Promise<boolean>>());
+  const [seen, setSeen] = useState(rows);
+  if (rows !== seen) {
+    setSeen(rows);
+    setFees({}); // fresh data from the server already has the saved amounts
+  }
+  useEffect(() => {
+    feesRef.current = {};
+  }, [rows]);
+  const feeOf = (o: PayRow) => feesRef.current[o.id] ?? o.fee;
+  const delta = (riderName: string) => rows.filter((o) => !o.paid && o.rider === riderName && fees[o.id] !== undefined).reduce((n, o) => n + fees[o.id] - o.fee, 0);
+  const liveTotals = totals.map((t) => {
+    const d = delta(t.name);
+    return d ? { ...t, total: t.total + d, unpaid: t.unpaid + d } : t;
+  });
+  const startSave = (id: number, p: Promise<boolean>) => {
+    pending.current.set(id, p);
+    setSaving((s) => ({ ...s, [id]: true }));
+    void p.finally(() => {
+      if (pending.current.get(id) === p) pending.current.delete(id);
+      setSaving((s) => {
+        const n = { ...s };
+        delete n[id];
+        return n;
+      });
+    });
+  };
+  const waitFor = async (ids: number[]) => {
+    const ps = ids.map((id) => pending.current.get(id)).filter(Boolean) as Promise<boolean>[];
+    return (await Promise.all(ps)).every(Boolean);
+  };
+  const riderRowIds = (name: string) => rows.filter((o) => !o.paid && o.rider === name).map((o) => o.id);
+  const busyRider = (name: string) => riderRowIds(name).some((id) => saving[id]);
+
+  const shown = f.rider ? liveTotals.filter((t) => t.riderId === f.rider) : liveTotals;
   const sum = (k: "deliveries" | "total" | "paid" | "unpaid") => shown.reduce((n, t) => n + t[k], 0);
   const range = f.from === f.to ? dmy(f.from) : `${dmy(f.from)} to ${dmy(f.to)}`;
 
-  const pay = async (t: RiderTotal) => {
+  const pay = async (t0: RiderTotal) => {
+    if (!(await waitFor(riderRowIds(t0.name)))) return; // a pay edit failed; its message is already shown
+    const d = rows.filter((o) => !o.paid && o.rider === t0.name).reduce((n, o) => n + feeOf(o) - o.fee, 0);
+    const base = totals.find((x) => x.riderId === t0.riderId) ?? t0;
+    const t = { ...base, total: base.total + d, unpaid: base.unpaid + d };
     const ok = await confirm({
       title: `Mark ${t.name} as paid?`,
       body: (
@@ -71,7 +118,9 @@ export function RiderPay({
   };
 
   const paidOn = useRef(lagosToday());
-  const payOne = async (o: PayRow) => {
+  const payOne = async (row: PayRow) => {
+    if (!(await waitFor([row.id]))) return;
+    const o = { ...row, fee: feeOf(row) };
     paidOn.current = lagosToday();
     const ok = await confirm({
       title: `Mark this trip paid?`,
@@ -217,8 +266,8 @@ export function RiderPay({
                     </td>
                     <td data-l="" className="num">
                       {t.unpaid > 0 ? (
-                        <button className="btn sm primary" type="button" onClick={() => pay(t)}>
-                          Mark paid
+                        <button className="btn sm primary" type="button" onClick={() => pay(t)} disabled={busyRider(t.name)}>
+                          {busyRider(t.name) ? "Saving…" : "Mark paid"}
                         </button>
                       ) : (
                         <span className="pill st-Delivered">Paid</span>
@@ -275,7 +324,18 @@ export function RiderPay({
                       {o.area}
                     </td>
                     <td data-l="Rider pay" className="num">
-                      {o.paid ? naira(o.fee) : <FeeInput key={`${o.id}-${o.fee}`} id={o.id} fee={o.fee} customer={o.customer} />}
+                      {o.paid ? (
+                        naira(o.fee)
+                      ) : (
+                        <FeeInput
+                          key={`${o.id}-${o.fee}`}
+                          id={o.id}
+                          fee={o.fee}
+                          customer={o.customer}
+                          onSaving={(p) => startSave(o.id, p)}
+                          onSaved={(n) => noteFee(o.id, n)}
+                        />
+                      )}
                     </td>
                     <td data-l="Status">
                       {o.paid ? (
@@ -283,8 +343,8 @@ export function RiderPay({
                       ) : (
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                           <span className="pill st-Pending">Unpaid</span>
-                          <button className="btn sm" type="button" onClick={() => payOne(o)} aria-label={`Mark ${o.customer} paid`}>
-                            Mark paid
+                          <button className="btn sm" type="button" onClick={() => payOne(o)} disabled={saving[o.id]} aria-label={`Mark ${o.customer} paid`}>
+                            {saving[o.id] ? "Saving…" : "Mark paid"}
                           </button>
                         </span>
                       )}
@@ -357,22 +417,40 @@ export function RiderPay({
   );
 }
 
-function FeeInput({ id, fee, customer }: { id: number; fee: number; customer: string }) {
+function FeeInput({
+  id,
+  fee,
+  customer,
+  onSaving,
+  onSaved,
+}: {
+  id: number;
+  fee: number;
+  customer: string;
+  /** Called with the save in flight (resolves true when saved), so Mark paid can wait for it. */
+  onSaving: (p: Promise<boolean>) => void;
+  onSaved: (n: number) => void;
+}) {
   const router = useRouter();
   const { toast } = useFeedback();
   const [value, setValue] = useState(String(fee));
   const [busy, setBusy] = useState(false);
 
+  const saved = useRef(fee);
   const save = async () => {
     const n = Math.round(toNum(value));
-    if (n === fee) return;
+    if (n === saved.current) return;
     setBusy(true);
-    const r = await setRiderFee(id, value);
+    const run = setRiderFee(id, value);
+    onSaving(run.then((r) => r.ok));
+    const r = await run;
     setBusy(false);
     if (!r.ok) {
-      setValue(String(fee));
+      setValue(String(saved.current));
       return toast(r.error);
     }
+    saved.current = n;
+    onSaved(n);
     toast(`Rider pay for ${customer} set to ${naira(n)}`);
     router.refresh();
   };

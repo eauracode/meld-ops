@@ -217,7 +217,7 @@ export function NewOrder({
         setSaving(false);
       }
     },
-    [form, saving, merchant.id, paste, router, toast, confirm, stations],
+    [form, saving, merchant.id, paste, router, toast, confirm, stations, gifts.length],
   );
 
   useEffect(() => {

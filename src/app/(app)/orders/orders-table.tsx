@@ -21,9 +21,10 @@ function readFail(o: Order): Fail {
     ? { reason: preset.reason, note: saved.slice(preset.reason.length + 2), charge: o.charge_failed !== false }
     : { reason: saved ? OTHER : "", note: saved, charge: o.charge_failed !== false };
 }
+const failFee = (charge: number) => Math.round(charge * FAILED_FEE_SHARE);
 const failText = (f: Fail) => [f.reason, f.note.trim()].filter(Boolean).join(": ");
 
-/** Reason radios, an optional note and the "charge the merchant 50%" checkbox (ticked from the reason, editable). */
+/** Reason radios, an optional note and the "charge the merchant 50%" checkbox. Only the checkbox decides the charge. */
 function FailFields({ value, onChange, fee, idPrefix }: { value: Fail; onChange: (f: Fail) => void; fee: number; idPrefix: string }) {
   return (
     <>
@@ -33,7 +34,7 @@ function FailFields({ value, onChange, fee, idPrefix }: { value: Fail; onChange:
         </legend>
         {FAILED_REASONS.map((r) => (
           <label key={r.reason} style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 32 }}>
-            <input type="radio" name={`${idPrefix}-reason`} checked={value.reason === r.reason} onChange={() => onChange({ ...value, reason: r.reason, charge: r.charge })} />
+            <input type="radio" name={`${idPrefix}-reason`} checked={value.reason === r.reason} onChange={() => onChange({ ...value, reason: r.reason })} />
             <span>{r.reason}</span>
           </label>
         ))}
@@ -51,9 +52,9 @@ function FailFields({ value, onChange, fee, idPrefix }: { value: Fail; onChange:
       <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
         <input type="checkbox" checked={value.charge} onChange={(e) => onChange({ ...value, charge: e.target.checked })} style={{ marginTop: 4 }} />
         <span>
-          Charge the merchant 50% ({naira(Math.round(fee * FAILED_FEE_SHARE))})
+          Charge the merchant 50% of this order’s {naira(fee)} delivery charge ({naira(failFee(fee))})
           <span className="small muted" style={{ display: "block" }}>
-            Untick if the merchant shouldn’t pay for this trip. The rider is still paid either way.
+            {value.charge ? `The merchant will pay ${naira(failFee(fee))} for this trip.` : "The merchant won’t be charged for this trip."} The rider is still paid either way.
           </span>
         </span>
       </label>
@@ -211,7 +212,7 @@ export function OrdersTable({
 
   const change = async (o: Order, patch: Patch, asked = false) => {
     if (!asked && patch.status && isFailed(patch.status) && !isFailed(o.status)) {
-      setFailing({ order: o, status: patch.status, fail: { reason: "", note: "", charge: true } });
+      setFailing({ order: o, status: patch.status, fail: { reason: "", note: "", charge: false } });
       failDlg.current?.showModal();
       return;
     }
@@ -405,7 +406,7 @@ export function OrdersTable({
                 </div>
               )}
               {isFailed(edit.order.status) && (
-                <FailFields value={edit.fail} onChange={(fail) => setEdit({ ...edit, fail })} fee={edit.order.amount_charged} idPrefix="ed-fail" />
+                <FailFields value={edit.fail} onChange={(fail) => setEdit({ ...edit, fail })} fee={isAdmin && edit.charge.trim() !== "" ? Math.round(toNum(edit.charge)) : edit.order.amount_charged} idPrefix="ed-fail" />
               )}
               {edit.order.gifts && edit.order.gifts.length > 0 && (
                 <label className="small" style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -463,7 +464,7 @@ export function OrdersTable({
                 Cancel
               </button>
               <button className="btn primary" type="submit">
-                Mark {failing.status}
+                Mark {failing.status} · {failing.fail.charge ? `charge merchant ${naira(failFee(failing.order.amount_charged))}` : "merchant not charged"}
               </button>
             </div>
           </form>

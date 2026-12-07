@@ -28,16 +28,16 @@ export const FAILED_FEE_SHARE = 0.5;
 export const isFailed = (status: string) => status === "Failed" || status === "Returned";
 
 /**
- * Why a delivery failed, each with whether we'd usually charge the merchant the failed fee. The
- * suggestion only ticks the box in the pop-up; staff decide per order.
+ * Why a delivery failed. The reason never decides the charge: whether the merchant pays the failed
+ * fee is only the "Charge the merchant 50%" checkbox, ticked by staff per order.
  */
 export const FAILED_REASONS = [
-  { reason: "Customer not reachable (calls not answered)", charge: false },
-  { reason: "Customer changed their mind or cancelled", charge: true },
-  { reason: "Customer not available at the address", charge: true },
-  { reason: "Wrong or incomplete address", charge: true },
-  { reason: "Our side: rider, delay or damage", charge: false },
-  { reason: "Other", charge: true },
+  { reason: "Customer not reachable (calls not answered)" },
+  { reason: "Customer changed their mind or cancelled" },
+  { reason: "Customer not available at the address" },
+  { reason: "Wrong or incomplete address" },
+  { reason: "Our side: rider, delay or damage" },
+  { reason: "Other" },
 ] as const;
 
 /**
