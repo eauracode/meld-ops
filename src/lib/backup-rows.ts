@@ -58,13 +58,14 @@ export function buildTabs(d: BackupData, now: Date = new Date()): Tab[] {
   const product = lookup(d.products, (r) => s(r.name));
   const paidAt = lookup(d.riderPayouts, (r) => lagosTime(r.paid_at).slice(0, 10));
   const cost = (o: Rec) => riderCost(o as { rider_fee: number; rider_cost?: number; inhouse?: boolean });
-  const billed = (o: Rec) => merchantCharge({ status: s(o.status), amount_charged: n(o.amount_charged) });
+  const billed = (o: Rec) => merchantCharge({ status: s(o.status), amount_charged: n(o.amount_charged), charge_failed: o.charge_failed as boolean | undefined });
+  const failedCols = (o: Rec) => (/fail|return/i.test(s(o.status)) ? [s(o.failed_reason), o.charge_failed === false ? "No" : "Yes"] : ["", ""]);
   const byId = <T extends Rec>(a: T[], k: string) => [...a].sort((x, y) => s(x[k]).localeCompare(s(y[k])));
 
   const orders: Tab = {
     name: "Orders",
     rows: [
-      ["Order", "Delivery date", "Merchant", "Customer", "Phone", "Address", "Area", "Station", "Pickup", "Product", "Qty", "Order value", "Rider fee", "Amount charged", "Rider pay owed", "Revenue", "Payment", "Status", "Rider", "Rider type", "Rider paid", "Free gifts", "Notes", "Created"],
+      ["Order", "Delivery date", "Merchant", "Customer", "Phone", "Address", "Area", "Station", "Pickup", "Product", "Qty", "Order value", "Rider fee", "Amount charged", "Rider pay owed", "Revenue", "Payment", "Status", "Rider", "Rider type", "Rider paid", "Free gifts", "Failure reason", "Merchant charged for failure", "Notes", "Created"],
       ...[...d.orders]
         .sort((a, b) => n(a.id) - n(b.id))
         .map((o) => [
@@ -91,6 +92,7 @@ export function buildTabs(d: BackupData, now: Date = new Date()): Tab[] {
           o.rider_id ? (o.inhouse ? "In-house" : "Partner") : "",
           o.rider_payout_id ? paidAt(o.rider_payout_id) || "Yes" : o.rider_id && o.inhouse ? "Salaried" : "",
           giftCell(o),
+          ...failedCols(o),
           s(o.notes),
           lagosTime(o.created_at),
         ]),

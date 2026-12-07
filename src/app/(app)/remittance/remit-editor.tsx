@@ -322,7 +322,7 @@ export function RemitEditor({
             </div>
             <p className="small muted" style={{ marginTop: 12 }}>
               Types are set from the order: a failed or returned status makes a line Failed; “waybill” in the customer name makes it Waybill. Fees use
-              Amount charged; failed lines are charged 50%.
+              Amount charged; failed lines are charged 50%, unless the order was marked not charged (its line shows ₦0).
             </p>
           </div>
         </section>

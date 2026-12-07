@@ -122,7 +122,8 @@ create index orders_status_date on public.orders (status, delivery_date);
 -- Replaced by migrations/005_stations_and_backup.sql (stock per station); run that after this file,
 -- then migrations/006_rider_types.sql (in-house vs partner riders), 007_merchant_bank.sql (bank details)
 -- 008_product_gifts.sql (free gifts that leave stock with a product) and 009_deleted_orders.sql
--- (a record of every deleted order).
+-- (a record of every deleted order), then 010_failed_reason.sql (why a delivery failed and whether
+-- the merchant pays the failed fee).
 create function public.orders_stock() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin

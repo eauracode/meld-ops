@@ -28,12 +28,27 @@ export const FAILED_FEE_SHARE = 0.5;
 export const isFailed = (status: string) => status === "Failed" || status === "Returned";
 
 /**
- * What the merchant actually pays Meld for an order: the full charge when delivered, half of it
- * (FAILED_FEE_SHARE) when failed or returned. The order keeps the full charge in amount_charged.
+ * Why a delivery failed, each with whether we'd usually charge the merchant the failed fee. The
+ * suggestion only ticks the box in the pop-up; staff decide per order.
  */
-export function merchantCharge(o: { status: string; amount_charged: number }): number {
+export const FAILED_REASONS = [
+  { reason: "Customer not reachable (calls not answered)", charge: false },
+  { reason: "Customer changed their mind or cancelled", charge: true },
+  { reason: "Customer not available at the address", charge: true },
+  { reason: "Wrong or incomplete address", charge: true },
+  { reason: "Our side: rider, delay or damage", charge: false },
+  { reason: "Other", charge: true },
+] as const;
+
+/**
+ * What the merchant actually pays Meld for an order: the full charge when delivered; when failed or
+ * returned, half of it (FAILED_FEE_SHARE), or nothing if the order is marked not charged
+ * (charge_failed = false, migration 010). The order keeps the full charge in amount_charged.
+ */
+export function merchantCharge(o: { status: string; amount_charged: number; charge_failed?: boolean | null }): number {
   const full = toNum(o.amount_charged);
-  return isFailed(o.status) ? Math.round(full * FAILED_FEE_SHARE) : full;
+  if (!isFailed(o.status)) return full;
+  return o.charge_failed === false ? 0 : Math.round(full * FAILED_FEE_SHARE);
 }
 
 /** Markup Meld adds to the rider fee: under ₦3,000 adds ₦2,000; under ₦5,000 adds ₦1,500; otherwise ₦1,000. */
@@ -257,6 +272,8 @@ export type DashOrder = {
   rider_cost?: number | null;
   inhouse?: boolean | null;
   amount_charged: number;
+  /** false: a failed trip the merchant isn't charged for (migration 010). */
+  charge_failed?: boolean | null;
   payment: string;
   area: string;
 };

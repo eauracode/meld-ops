@@ -2,12 +2,64 @@
 
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import { STATUSES, dmy, isFailed, lagosToday, merchantCharge, naira, toNum } from "@/lib/calc";
+import { FAILED_FEE_SHARE, FAILED_REASONS, STATUSES, dmy, isFailed, lagosToday, merchantCharge, naira, toNum } from "@/lib/calc";
 import { orderCode, riderLabel, type Order, type Rider } from "@/lib/types";
 import { useFeedback } from "@/components/feedback";
-import { changeDeliveryDate, setWithGifts, updateOrder, updateQuantity } from "@/app/actions/orders";
+import { changeDeliveryDate, setFailedCharge, setWithGifts, updateOrder, updateQuantity } from "@/app/actions/orders";
 
-type Patch = { status?: string; rider_id?: string | null; delivery_date?: string };
+type Patch = { status?: string; rider_id?: string | null; delivery_date?: string; failed_reason?: string; charge_failed?: boolean };
+
+/** Why it failed and whether the merchant pays the failed fee, as edited in the pop-up. */
+type Fail = { reason: string; note: string; charge: boolean };
+const OTHER = "Other";
+
+/** Splits a saved reason ("Preset: note") back into the preset and the note. */
+function readFail(o: Order): Fail {
+  const saved = o.failed_reason ?? "";
+  const preset = FAILED_REASONS.find((r) => saved === r.reason || saved.startsWith(`${r.reason}: `));
+  return preset
+    ? { reason: preset.reason, note: saved.slice(preset.reason.length + 2), charge: o.charge_failed !== false }
+    : { reason: saved ? OTHER : "", note: saved, charge: o.charge_failed !== false };
+}
+const failText = (f: Fail) => [f.reason, f.note.trim()].filter(Boolean).join(": ");
+
+/** Reason radios, an optional note and the "charge the merchant 50%" checkbox (ticked from the reason, editable). */
+function FailFields({ value, onChange, fee, idPrefix }: { value: Fail; onChange: (f: Fail) => void; fee: number; idPrefix: string }) {
+  return (
+    <>
+      <fieldset className="field" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="small" style={{ fontWeight: 700, marginBottom: 6 }}>
+          Reason
+        </legend>
+        {FAILED_REASONS.map((r) => (
+          <label key={r.reason} style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 32 }}>
+            <input type="radio" name={`${idPrefix}-reason`} checked={value.reason === r.reason} onChange={() => onChange({ ...value, reason: r.reason, charge: r.charge })} />
+            <span>{r.reason}</span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="field">
+        <label htmlFor={`${idPrefix}-note`}>Note {value.reason === OTHER ? "" : "(optional)"}</label>
+        <input
+          className="input"
+          id={`${idPrefix}-note`}
+          placeholder="e.g. Called 3 times, no answer"
+          value={value.note}
+          onChange={(e) => onChange({ ...value, note: e.target.value })}
+        />
+      </div>
+      <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+        <input type="checkbox" checked={value.charge} onChange={(e) => onChange({ ...value, charge: e.target.checked })} style={{ marginTop: 4 }} />
+        <span>
+          Charge the merchant 50% ({naira(Math.round(fee * FAILED_FEE_SHARE))})
+          <span className="small muted" style={{ display: "block" }}>
+            Untick if the merchant shouldn’t pay for this trip. The rider is still paid either way.
+          </span>
+        </span>
+      </label>
+    </>
+  );
+}
 
 /**
  * On phones each row is a card, collapsed to the customer and status; tapping the name shows the rest.
@@ -47,10 +99,10 @@ export function OrdersTable({
 
   // Edit dialog: the value follows the quantity at the same unit price until it's typed over.
   const dlg = useRef<HTMLDialogElement>(null);
-  const [edit, setEdit] = useState<{ order: Order; qty: string; value: string; typed: boolean; date: string; gifts: boolean } | null>(null);
+  const [edit, setEdit] = useState<{ order: Order; qty: string; value: string; typed: boolean; date: string; gifts: boolean; fail: Fail } | null>(null);
   const [saving, setSaving] = useState(false);
   const openQty = (o: Order) => {
-    setEdit({ order: o, qty: String(o.qty), value: String(o.order_value), typed: false, date: o.delivery_date, gifts: o.with_gifts !== false });
+    setEdit({ order: o, qty: String(o.qty), value: String(o.order_value), typed: false, date: o.delivery_date, gifts: o.with_gifts !== false, fail: readFail(o) });
     dlg.current?.showModal();
   };
   const setQty = (qty: string) =>
@@ -68,7 +120,9 @@ export function OrdersTable({
     const qtyChanged = q !== o.qty || v !== o.order_value;
     const dateChanged = isAdmin && edit.date !== o.delivery_date;
     const giftsChanged = Boolean(o.gifts?.length) && edit.gifts !== (o.with_gifts !== false);
-    if (!qtyChanged && !dateChanged && !giftsChanged) return dlg.current?.close();
+    const wasFail = readFail(o);
+    const failChanged = isFailed(o.status) && (failText(edit.fail) !== failText(wasFail) || edit.fail.charge !== wasFail.charge);
+    if (!qtyChanged && !dateChanged && !giftsChanged && !failChanged) return dlg.current?.close();
     setSaving(true);
     // The date first: it's the one that can be refused (order on a sent or paid remittance).
     if (dateChanged) {
@@ -80,6 +134,14 @@ export function OrdersTable({
     }
     if (qtyChanged) {
       const res = await updateQuantity(o.id, edit.qty, edit.value);
+      if (!res.ok) {
+        setSaving(false);
+        router.refresh();
+        return toast(res.error ?? "Couldn’t save.");
+      }
+    }
+    if (failChanged) {
+      const res = await setFailedCharge(o.id, failText(edit.fail), edit.fail.charge);
       if (!res.ok) {
         setSaving(false);
         router.refresh();
@@ -104,6 +166,7 @@ export function OrdersTable({
       qtyChanged && `${o.product} × ${q}, ${naira(v)}`,
       dateChanged && `delivery date ${dmy(edit.date)}`,
       giftsChanged && (edit.gifts ? "free gifts included" : "free gifts left out"),
+      failChanged && (edit.fail.charge ? "merchant charged 50%" : "merchant not charged"),
     ]
       .filter(Boolean)
       .join("; ");
@@ -115,13 +178,32 @@ export function OrdersTable({
         if (dateChanged) await changeDeliveryDate(o.id, o.delivery_date);
         if (qtyChanged) await updateQuantity(o.id, o.qty, o.order_value);
         if (giftsChanged) await setWithGifts(o.id, o.with_gifts !== false);
+        if (failChanged) await setFailedCharge(o.id, o.failed_reason ?? "", o.charge_failed !== false);
         router.refresh();
       },
     );
   };
 
-  const change = async (o: Order, patch: Patch) => {
-    const before = { status: o.status, rider_id: o.rider_id, delivery_date: o.delivery_date };
+  // Marking an order Failed or Returned first asks why, and whether the merchant pays the failed fee.
+  const failDlg = useRef<HTMLDialogElement>(null);
+  const [failing, setFailing] = useState<{ order: Order; status: string; fail: Fail } | null>(null);
+  const confirmFail = async () => {
+    if (!failing) return;
+    if (!failing.fail.reason) return toast("Pick a reason first.");
+    if (failing.fail.reason === OTHER && !failing.fail.note.trim()) return toast("Add a note saying what happened.");
+    const { order, status, fail } = failing;
+    failDlg.current?.close();
+    setFailing(null);
+    await change(order, { status, failed_reason: failText(fail), charge_failed: fail.charge }, true);
+  };
+
+  const change = async (o: Order, patch: Patch, asked = false) => {
+    if (!asked && patch.status && isFailed(patch.status) && !isFailed(o.status)) {
+      setFailing({ order: o, status: patch.status, fail: { reason: "", note: "", charge: true } });
+      failDlg.current?.showModal();
+      return;
+    }
+    const before = { status: o.status, rider_id: o.rider_id, delivery_date: o.delivery_date, failed_reason: o.failed_reason ?? "", charge_failed: o.charge_failed !== false };
     setRows((rs) => rs.map((r) => (r.id === o.id ? ({ ...r, ...patch } as Order) : r)));
     const res = await updateOrder(o.id, patch);
     if (!res.ok) {
@@ -131,11 +213,14 @@ export function OrdersTable({
     }
     router.refresh();
     if (patch.status || patch.delivery_date) {
-      const undo = patch.status ? { status: before.status } : { delivery_date: before.delivery_date };
+      const undo: Patch = patch.status
+        ? { status: before.status, failed_reason: before.failed_reason, charge_failed: before.charge_failed }
+        : { delivery_date: before.delivery_date };
       toast(
         patch.status ? (
           <>
             {orderCode(o.id)} is now <b>{patch.status}</b>
+            {patch.charge_failed !== undefined && isFailed(patch.status) ? (patch.charge_failed ? " · merchant charged 50%" : " · merchant not charged") : ""}
           </>
         ) : (
           <>{orderCode(o.id)} moved to today</>
@@ -213,8 +298,12 @@ export function OrdersTable({
                 <td data-l="Charged" className="num">
                   {naira(merchantCharge(o))}
                   {isFailed(o.status) && (
-                    <span className="small muted" style={{ display: "block" }} title={`Half of ${naira(o.amount_charged)}`}>
-                      failed fee (50%)
+                    <span
+                      className="small muted"
+                      style={{ display: "block" }}
+                      title={[o.failed_reason, o.charge_failed === false ? "Merchant not charged" : `Half of ${naira(o.amount_charged)}`].filter(Boolean).join(" · ")}
+                    >
+                      {o.charge_failed === false ? "not charged" : "failed fee (50%)"}
                     </span>
                   )}
                 </td>
@@ -285,6 +374,9 @@ export function OrdersTable({
                   {edit.order.status === "Delivered" ? " Stock and any draft remittance update to match." : ""}
                 </p>
               </div>
+              {isFailed(edit.order.status) && (
+                <FailFields value={edit.fail} onChange={(fail) => setEdit({ ...edit, fail })} fee={edit.order.amount_charged} idPrefix="ed-fail" />
+              )}
               {edit.order.gifts && edit.order.gifts.length > 0 && (
                 <label className="small" style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   <input type="checkbox" checked={edit.gifts} onChange={(e) => setEdit({ ...edit, gifts: e.target.checked })} />
@@ -300,6 +392,48 @@ export function OrdersTable({
               </button>
               <button className="btn primary" type="submit" disabled={saving}>
                 Save
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
+
+      <dialog
+        ref={failDlg}
+        aria-labelledby="fail-title"
+        onCancel={() => setFailing(null)}
+      >
+        {failing && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void confirmFail();
+            }}
+          >
+            <div className="dlg-h">
+              <h2 id="fail-title">
+                Why did {orderCode(failing.order.id)} {failing.status === "Returned" ? "come back" : "fail"}?
+              </h2>
+              <p className="small muted">
+                {failing.order.customer} · {failing.order.product} × {failing.order.qty} · marking it {failing.status}
+              </p>
+            </div>
+            <div className="dlg-b" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <FailFields value={failing.fail} onChange={(fail) => setFailing({ ...failing, fail })} fee={failing.order.amount_charged} idPrefix="fail" />
+            </div>
+            <div className="dlg-f">
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  failDlg.current?.close();
+                  setFailing(null);
+                }}
+              >
+                Cancel
+              </button>
+              <button className="btn primary" type="submit">
+                Mark {failing.status}
               </button>
             </div>
           </form>

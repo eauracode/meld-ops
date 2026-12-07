@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { PAYMENTS, STATUSES, isLikelyDuplicate, isValidPhone, normalisePhone, toNum, type OrderStatus, type Payment } from "@/lib/calc";
+import { PAYMENTS, STATUSES, isFailed, isLikelyDuplicate, isValidPhone, normalisePhone, toNum, type OrderStatus, type Payment } from "@/lib/calc";
 import { extractOrder, type ExtractResult } from "@/lib/extract";
 import { actionSession } from "@/lib/session";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -183,13 +183,21 @@ export async function deleteOrder(id: number, reason = ""): Promise<{ ok: boolea
 
 export async function updateOrder(
   id: number,
-  patch: { status?: string; rider_id?: string | null; delivery_date?: string },
+  patch: { status?: string; rider_id?: string | null; delivery_date?: string; failed_reason?: string; charge_failed?: boolean },
 ): Promise<{ ok: boolean; error?: string }> {
   const s = await actionSession();
-  const update: { status?: OrderStatus; rider_id?: string | null; delivery_date?: string } = {};
+  const update: { status?: OrderStatus; rider_id?: string | null; delivery_date?: string; failed_reason?: string; charge_failed?: boolean } = {};
   if (patch.status !== undefined) {
     if (!(STATUSES as readonly string[]).includes(patch.status)) return { ok: false, error: "Unknown status." };
     update.status = patch.status as OrderStatus;
+    if (isFailed(patch.status)) {
+      // Why it failed and whether the merchant pays the failed fee (asked in the pop-up).
+      if (patch.failed_reason !== undefined) update.failed_reason = patch.failed_reason.trim().slice(0, 300);
+      if (patch.charge_failed !== undefined) update.charge_failed = Boolean(patch.charge_failed);
+    } else if (patch.failed_reason !== undefined || patch.charge_failed !== undefined) {
+      update.failed_reason = "";
+      update.charge_failed = true;
+    }
   }
   if (patch.rider_id !== undefined) update.rider_id = patch.rider_id || null;
   if (patch.delivery_date !== undefined) {
@@ -231,6 +239,40 @@ export async function updateQuantity(id: number, qty: number | string, orderValu
   revalidatePath("/dashboard");
   revalidatePath("/remittance");
   revalidatePath("/merchants");
+  return { ok: true };
+}
+
+/**
+ * Changes why a failed or returned order failed and whether the merchant pays the failed fee. The
+ * order's draft remittance line follows (₦0 when not charged); refused once the remittance is sent or paid.
+ */
+export async function setFailedCharge(id: number, reason: string, charge: boolean): Promise<{ ok: boolean; error?: string }> {
+  const s = await actionSession();
+  const { data: o, error: oErr } = await s.supabase.from("orders").select("id,status,amount_charged").eq("id", id).maybeSingle();
+  if (oErr) return { ok: false, error: oErr.message };
+  if (!o) return { ok: false, error: "Order not found." };
+  if (!isFailed(o.status)) return { ok: false, error: "Only failed or returned orders have a failed fee." };
+
+  const admin = createAdminClient();
+  const { data: lines } = await admin.from("remittance_lines").select("id,type,remittances(status,remit_date)").eq("order_id", id);
+  const on = (lines ?? []).map((l) => ({ id: l.id as string, type: l.type as string, r: l.remittances as unknown as { status: string; remit_date: string } | null }));
+  const locked = on.find((l) => l.r && l.r.status !== "draft");
+  if (locked?.r) {
+    const d = locked.r.remit_date.split("-").reverse().join("/");
+    return { ok: false, error: `${orderCode(id)} is on the ${locked.r.status} remittance for ${d}, so its failed fee can’t change.` };
+  }
+
+  const { error } = await s.supabase
+    .from("orders")
+    .update({ failed_reason: reason.trim().slice(0, 300), charge_failed: charge })
+    .eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  const draft = on.filter((l) => l.type === "Failed").map((l) => l.id);
+  if (draft.length) await admin.from("remittance_lines").update({ amount_charged: charge ? o.amount_charged : 0 }).in("id", draft);
+
+  revalidatePath("/orders");
+  revalidatePath("/dashboard");
+  revalidatePath("/remittance");
   return { ok: true };
 }
 

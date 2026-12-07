@@ -5,6 +5,7 @@ import {
   addDays,
   autoLineType,
   isLikelyDuplicate,
+  merchantCharge,
   charged,
   dmy,
   lagosToday,
@@ -164,6 +165,25 @@ describe("overview dashboard", () => {
     expect(s.trend.map((t) => t.key)).toEqual(["2026-01", "2026-02", "2026-03"]);
     expect(change(150, 100)).toBe(0.5);
     expect(change(5, 0)).toBeNull();
+  });
+});
+
+describe("failed fee", () => {
+  it("charges half when failed, nothing when marked not charged, all when delivered", () => {
+    expect(merchantCharge({ status: "Failed", amount_charged: 5500 })).toBe(2750);
+    expect(merchantCharge({ status: "Returned", amount_charged: 6000, charge_failed: true })).toBe(3000);
+    expect(merchantCharge({ status: "Failed", amount_charged: 5500, charge_failed: false })).toBe(0);
+    expect(merchantCharge({ status: "Delivered", amount_charged: 5500, charge_failed: false })).toBe(5500);
+  });
+  it("deducts nothing for a ₦0 failed remittance line", () => {
+    const s = remitSummary([{ customer: "A", product: "P", qty: 0, order_value: 0, amount_charged: 0, type: "Failed" }], 0);
+    expect(s.failedFees).toBe(0);
+  });
+  it("counts an uncharged failed trip as a full loss on the overview", () => {
+    const base = { delivery_date: "2026-12-05", merchant_id: "m", rider_id: "r", order_value: 0, rider_fee: 4000, amount_charged: 5500, payment: "Cash on delivery", area: "" };
+    const s = dashboardStats([{ ...base, status: "Failed", charge_failed: false }], "2026-12-05", "2026-12-05", "day");
+    expect(s.failedFees).toBe(0);
+    expect(s.revenue).toBe(-4000);
   });
 });
 

@@ -14,12 +14,14 @@ type FinishedOrder = {
   order_value: number;
   amount_charged: number;
   status: string;
+  /** false: failed trip not charged to the merchant (migration 010). */
+  charge_failed?: boolean;
 };
 
 export function finishedOrders(supabase: Session["supabase"], merchantId: string, date: string) {
   return supabase
     .from("orders")
-    .select("id,customer,product,qty,order_value,amount_charged,status")
+    .select("id,customer,product,qty,order_value,amount_charged,status,charge_failed")
     .eq("merchant_id", merchantId)
     .eq("delivery_date", date)
     .in("status", FINISHED)
@@ -37,7 +39,8 @@ export function orderToLine(remittanceId: string, o: FinishedOrder, position: nu
     // Quantity and value only count for lines that collected money.
     qty: type === "Failed" ? 0 : o.qty,
     order_value: type === "Failed" ? 0 : o.order_value,
-    amount_charged: o.amount_charged,
+    // A failed trip the merchant isn't charged for shows with a ₦0 fee, so nothing is deducted.
+    amount_charged: type === "Failed" && o.charge_failed === false ? 0 : o.amount_charged,
     type,
   };
 }

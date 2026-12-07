@@ -10,7 +10,7 @@ import type { DeletedOrder, Order, Rider } from "@/lib/types";
 export const metadata = { title: "Orders · Meld Ops" };
 
 type Search = { date?: string; status?: string; rider?: string; q?: string };
-const COLUMNS = "id,merchant_id,delivery_date,customer,phone,address,area,product,qty,order_value,rider_fee,amount_charged,status,rider_id,created_at,gifts,with_gifts";
+const COLUMNS = "id,merchant_id,delivery_date,customer,phone,address,area,product,qty,order_value,rider_fee,amount_charged,status,rider_id,created_at,gifts,with_gifts,failed_reason,charge_failed";
 
 export default async function OrdersPage({ searchParams }: { searchParams: Promise<Search> }) {
   const { supabase, merchant, merchants, profile } = await getSession();

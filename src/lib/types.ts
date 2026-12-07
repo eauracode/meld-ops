@@ -80,6 +80,9 @@ export type Order = {
   /** Free gifts snapshotted from the product (migration 008); left out of stock when with_gifts is false. */
   gifts?: OrderGift[];
   with_gifts?: boolean;
+  /** Failed or returned: why, and whether the merchant pays the failed fee (migration 010). */
+  failed_reason?: string;
+  charge_failed?: boolean;
   payment: Payment;
   notes: string;
   rider_id: string | null;

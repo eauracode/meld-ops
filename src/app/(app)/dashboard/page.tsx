@@ -74,7 +74,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     fetchAll<DashOrder>((x, y) => {
       let q = supabase
         .from("orders")
-        .select("delivery_date,merchant_id,rider_id,status,order_value,rider_fee,rider_cost,inhouse,amount_charged,payment,area")
+        .select("delivery_date,merchant_id,rider_id,status,order_value,rider_fee,rider_cost,inhouse,amount_charged,charge_failed,payment,area")
         .gte("delivery_date", a)
         .lte("delivery_date", b)
         .order("id");
