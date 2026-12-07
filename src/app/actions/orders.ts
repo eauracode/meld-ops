@@ -183,10 +183,17 @@ export async function deleteOrder(id: number, reason = ""): Promise<{ ok: boolea
 
 export async function updateOrder(
   id: number,
-  patch: { status?: string; rider_id?: string | null; delivery_date?: string; failed_reason?: string; charge_failed?: boolean },
+  patch: { status?: string; rider_id?: string | null; delivery_date?: string; failed_reason?: string; charge_failed?: boolean; pay_rider_failed?: boolean },
 ): Promise<{ ok: boolean; error?: string }> {
   const s = await actionSession();
-  const update: { status?: OrderStatus; rider_id?: string | null; delivery_date?: string; failed_reason?: string; charge_failed?: boolean } = {};
+  const update: {
+    status?: OrderStatus;
+    rider_id?: string | null;
+    delivery_date?: string;
+    failed_reason?: string;
+    charge_failed?: boolean;
+    pay_rider_failed?: boolean;
+  } = {};
   if (patch.status !== undefined) {
     if (!(STATUSES as readonly string[]).includes(patch.status)) return { ok: false, error: "Unknown status." };
     update.status = patch.status as OrderStatus;
@@ -194,9 +201,15 @@ export async function updateOrder(
       // Why it failed and whether the merchant pays the failed fee (asked in the pop-up).
       if (patch.failed_reason !== undefined) update.failed_reason = patch.failed_reason.trim().slice(0, 300);
       if (patch.charge_failed !== undefined) update.charge_failed = Boolean(patch.charge_failed);
-    } else if (patch.failed_reason !== undefined || patch.charge_failed !== undefined) {
+      if (patch.pay_rider_failed !== undefined) update.pay_rider_failed = Boolean(patch.pay_rider_failed);
+      if (update.pay_rider_failed === false) {
+        const { data: cur } = await s.supabase.from("orders").select("rider_payout_id").eq("id", id).maybeSingle();
+        if (cur?.rider_payout_id) return { ok: false, error: "The rider is already marked paid for this trip. Undo that payment on Rider pay first." };
+      }
+    } else if (patch.failed_reason !== undefined || patch.charge_failed !== undefined || patch.pay_rider_failed !== undefined) {
       update.failed_reason = "";
       update.charge_failed = true;
+      update.pay_rider_failed = true;
     }
   }
   if (patch.rider_id !== undefined) update.rider_id = patch.rider_id || null;
@@ -284,36 +297,42 @@ export async function setCharge(id: number, amount: number | string): Promise<{ 
 }
 
 /**
- * Changes why a failed or returned order failed and whether the merchant pays the failed fee. The
- * order's draft remittance line follows (₦0 when not charged); refused once the remittance is sent or paid.
+ * Changes why a failed or returned order failed, whether the merchant pays the failed fee, and whether
+ * the rider was paid for the trip. The order's draft remittance line follows (₦0 when not charged);
+ * the charge can't change once the remittance is sent or paid, and "rider not paid" is refused once
+ * the trip is on a rider payment.
  */
-export async function setFailedCharge(id: number, reason: string, charge: boolean): Promise<{ ok: boolean; error?: string }> {
+export async function setFailedCharge(id: number, reason: string, charge: boolean, payRider?: boolean): Promise<{ ok: boolean; error?: string }> {
   const s = await actionSession();
-  const { data: o, error: oErr } = await s.supabase.from("orders").select("id,status,amount_charged").eq("id", id).maybeSingle();
+  const { data: o, error: oErr } = await s.supabase.from("orders").select("id,status,amount_charged,charge_failed,rider_payout_id").eq("id", id).maybeSingle();
   if (oErr) return { ok: false, error: oErr.message };
   if (!o) return { ok: false, error: "Order not found." };
   if (!isFailed(o.status)) return { ok: false, error: "Only failed or returned orders have a failed fee." };
+  if (payRider === false && o.rider_payout_id) {
+    return { ok: false, error: "The rider is already marked paid for this trip. Undo that payment on Rider pay first." };
+  }
 
   const admin = createAdminClient();
   const { data: lines } = await admin.from("remittance_lines").select("id,type,remittances(status,remit_date)").eq("order_id", id);
   const on = (lines ?? []).map((l) => ({ id: l.id as string, type: l.type as string, r: l.remittances as unknown as { status: string; remit_date: string } | null }));
   const locked = on.find((l) => l.r && l.r.status !== "draft");
-  if (locked?.r) {
+  if (locked?.r && charge !== (o.charge_failed !== false)) {
     const d = locked.r.remit_date.split("-").reverse().join("/");
     return { ok: false, error: `${orderCode(id)} is on the ${locked.r.status} remittance for ${d}, so its failed fee can’t change.` };
   }
 
-  const { error } = await s.supabase
-    .from("orders")
-    .update({ failed_reason: reason.trim().slice(0, 300), charge_failed: charge })
-    .eq("id", id);
+  const patch: { failed_reason: string; charge_failed: boolean; pay_rider_failed?: boolean } = { failed_reason: reason.trim().slice(0, 300), charge_failed: charge };
+  if (payRider !== undefined) patch.pay_rider_failed = payRider;
+  const { error } = await s.supabase.from("orders").update(patch).eq("id", id);
   if (error) return { ok: false, error: error.message };
   const draft = on.filter((l) => l.type === "Failed").map((l) => l.id);
-  if (draft.length) await admin.from("remittance_lines").update({ amount_charged: charge ? o.amount_charged : 0 }).in("id", draft);
+  if (draft.length && !locked) await admin.from("remittance_lines").update({ amount_charged: charge ? o.amount_charged : 0 }).in("id", draft);
 
   revalidatePath("/orders");
   revalidatePath("/dashboard");
   revalidatePath("/remittance");
+  revalidatePath("/rider-pay");
+  revalidatePath("/report");
   return { ok: true };
 }
 

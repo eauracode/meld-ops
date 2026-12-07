@@ -50,6 +50,7 @@ export async function payRider(riderId: string, from: string, to: string): Promi
     .eq("rider_id", riderId)
     .in("status", ["Delivered", "Failed", "Returned"]) // failed trips are paid too
     .eq("inhouse", false) // in-house riders are salaried, never paid per delivery
+    .gt("rider_cost", 0) // failed trips the rider wasn't paid for owe nothing
     .is("rider_payout_id", null)
     .gte("delivery_date", from)
     .lte("delivery_date", to)
@@ -88,7 +89,7 @@ export async function payOrder(orderId: number, paidOn: string): Promise<{ ok: t
 
   const { data: o, error: oErr } = await s.supabase
     .from("orders")
-    .select("id,rider_id,rider_fee,status,inhouse,rider_payout_id,delivery_date")
+    .select("id,rider_id,rider_fee,rider_cost,status,inhouse,rider_payout_id,delivery_date")
     .eq("id", orderId)
     .single();
   if (oErr || !o) return { ok: false, error: oErr?.message ?? "Order not found." };
@@ -96,6 +97,7 @@ export async function payOrder(orderId: number, paidOn: string): Promise<{ ok: t
   if (o.inhouse) return { ok: false, error: "In-house riders are salaried; there’s no per-delivery pay to record." };
   if (!["Delivered", "Failed", "Returned"].includes(o.status)) return { ok: false, error: "Only delivered, failed or returned trips are paid." };
   if (o.rider_payout_id) return { ok: false, error: "This trip is already marked paid." };
+  if (o.rider_cost === 0) return { ok: false, error: "This failed trip is recorded as not paid to the rider. Change that on the order first." };
 
   const { data: payout, error: pErr } = await s.supabase
     .from("rider_payouts")

@@ -99,6 +99,23 @@ describe("backup tabs", () => {
     expect(col("Rider pay owed")).toBe(8000);
     expect(col("Revenue")).toBe(-5250);
     expect(col("Rider paid")).toBe("12/11/2026");
+    expect(col("Rider paid for failure")).toBe("Yes");
+  });
+
+  it("records a failed trip nobody was paid for at zero, not as a loss", () => {
+    const t = buildTabs({
+      ...data,
+      // rider_cost comes from the database: 0 once pay_rider_failed is false (migration 011).
+      orders: [{ ...data.orders[0], status: "Failed", rider_fee: 4000, rider_cost: 0, amount_charged: 5500, charge_failed: false, pay_rider_failed: false, rider_payout_id: null }],
+    }).find((x) => x.name === "Orders")!;
+    const h = t.rows[0];
+    const col = (name: string) => t.rows[1][h.indexOf(name)];
+    expect(col("Amount charged")).toBe(0);
+    expect(col("Rider pay owed")).toBe(0);
+    expect(col("Revenue")).toBe(0);
+    expect(col("Rider paid")).toBe("Not paid (failed)");
+    expect(col("Merchant charged for failure")).toBe("No");
+    expect(col("Rider paid for failure")).toBe("No");
   });
 
   it("lists an order's free gifts scaled by quantity, or says they were left out", () => {

@@ -48,6 +48,7 @@ export default async function RiderPayPage({ searchParams }: { searchParams: Pro
           .select("id,delivery_date,merchant_id,customer,area,address,rider_id,rider_fee,rider_payout_id,status")
           .in("status", PAID_TRIPS)
           .eq("inhouse", false) // in-house riders are salaried
+          .gt("rider_cost", 0) // failed trips the rider wasn't paid for owe nothing
           .not("rider_id", "is", null)
           .gte("delivery_date", from)
           .lte("delivery_date", to)

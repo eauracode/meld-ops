@@ -59,13 +59,16 @@ export function buildTabs(d: BackupData, now: Date = new Date()): Tab[] {
   const paidAt = lookup(d.riderPayouts, (r) => lagosTime(r.paid_at).slice(0, 10));
   const cost = (o: Rec) => riderCost(o as { rider_fee: number; rider_cost?: number; inhouse?: boolean });
   const billed = (o: Rec) => merchantCharge({ status: s(o.status), amount_charged: n(o.amount_charged), charge_failed: o.charge_failed as boolean | undefined });
-  const failedCols = (o: Rec) => (/fail|return/i.test(s(o.status)) ? [s(o.failed_reason), o.charge_failed === false ? "No" : "Yes"] : ["", ""]);
+  const isFail = (o: Rec) => /fail|return/i.test(s(o.status));
+  const riderUnpaid = (o: Rec) => isFail(o) && o.pay_rider_failed === false && !o.inhouse;
+  const failedCols = (o: Rec) =>
+    isFail(o) ? [s(o.failed_reason), o.charge_failed === false ? "No" : "Yes", !o.rider_id || o.inhouse ? "" : riderUnpaid(o) ? "No" : "Yes"] : ["", "", ""];
   const byId = <T extends Rec>(a: T[], k: string) => [...a].sort((x, y) => s(x[k]).localeCompare(s(y[k])));
 
   const orders: Tab = {
     name: "Orders",
     rows: [
-      ["Order", "Delivery date", "Merchant", "Customer", "Phone", "Address", "Area", "Station", "Pickup", "Product", "Qty", "Order value", "Rider fee", "Amount charged", "Rider pay owed", "Revenue", "Payment", "Status", "Rider", "Rider type", "Rider paid", "Free gifts", "Failure reason", "Merchant charged for failure", "Notes", "Created"],
+      ["Order", "Delivery date", "Merchant", "Customer", "Phone", "Address", "Area", "Station", "Pickup", "Product", "Qty", "Order value", "Rider fee", "Amount charged", "Rider pay owed", "Revenue", "Payment", "Status", "Rider", "Rider type", "Rider paid", "Free gifts", "Failure reason", "Merchant charged for failure", "Rider paid for failure", "Notes", "Created"],
       ...[...d.orders]
         .sort((a, b) => n(a.id) - n(b.id))
         .map((o) => [
@@ -90,7 +93,7 @@ export function buildTabs(d: BackupData, now: Date = new Date()): Tab[] {
           s(o.status),
           rider(o.rider_id),
           o.rider_id ? (o.inhouse ? "In-house" : "Partner") : "",
-          o.rider_payout_id ? paidAt(o.rider_payout_id) || "Yes" : o.rider_id && o.inhouse ? "Salaried" : "",
+          o.rider_payout_id ? paidAt(o.rider_payout_id) || "Yes" : o.rider_id && o.inhouse ? "Salaried" : riderUnpaid(o) ? "Not paid (failed)" : "",
           giftCell(o),
           ...failedCols(o),
           s(o.notes),

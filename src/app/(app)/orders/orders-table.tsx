@@ -7,25 +7,41 @@ import { orderCode, riderLabel, type Order, type Rider } from "@/lib/types";
 import { useFeedback } from "@/components/feedback";
 import { changeDeliveryDate, setCharge, setFailedCharge, setWithGifts, updateOrder, updateQuantity } from "@/app/actions/orders";
 
-type Patch = { status?: string; rider_id?: string | null; delivery_date?: string; failed_reason?: string; charge_failed?: boolean };
+type Patch = { status?: string; rider_id?: string | null; delivery_date?: string; failed_reason?: string; charge_failed?: boolean; pay_rider_failed?: boolean };
 
-/** Why it failed and whether the merchant pays the failed fee, as edited in the pop-up. */
-type Fail = { reason: string; note: string; charge: boolean };
+/** Why it failed, whether the merchant pays the failed fee and whether the rider was paid, as edited in the pop-up. */
+type Fail = { reason: string; note: string; charge: boolean; payRider: boolean };
 const OTHER = "Other";
 
 /** Splits a saved reason ("Preset: note") back into the preset and the note. */
 function readFail(o: Order): Fail {
   const saved = o.failed_reason ?? "";
   const preset = FAILED_REASONS.find((r) => saved === r.reason || saved.startsWith(`${r.reason}: `));
-  return preset
-    ? { reason: preset.reason, note: saved.slice(preset.reason.length + 2), charge: o.charge_failed !== false }
-    : { reason: saved ? OTHER : "", note: saved, charge: o.charge_failed !== false };
+  const choices = { charge: o.charge_failed !== false, payRider: o.pay_rider_failed !== false };
+  return preset ? { reason: preset.reason, note: saved.slice(preset.reason.length + 2), ...choices } : { reason: saved ? OTHER : "", note: saved, ...choices };
 }
+
 const failFee = (charge: number) => Math.round(charge * FAILED_FEE_SHARE);
 const failText = (f: Fail) => [f.reason, f.note.trim()].filter(Boolean).join(": ");
 
-/** Reason radios, an optional note and the "charge the merchant 50%" checkbox. Only the checkbox decides the charge. */
-function FailFields({ value, onChange, fee, idPrefix }: { value: Fail; onChange: (f: Fail) => void; fee: number; idPrefix: string }) {
+/**
+ * Reason radios, an optional note, the "charge the merchant 50%" checkbox and, for a partner rider,
+ * the "rider was paid" checkbox. Only the checkboxes decide the money; the reason never does.
+ */
+function FailFields({
+  value,
+  onChange,
+  fee,
+  riderFee,
+  idPrefix,
+}: {
+  value: Fail;
+  onChange: (f: Fail) => void;
+  fee: number;
+  /** The partner rider's pay for the trip; null when there's no per-trip pay (no rider, or in-house). */
+  riderFee: number | null;
+  idPrefix: string;
+}) {
   return (
     <>
       <fieldset className="field" style={{ border: 0, padding: 0, margin: 0 }}>
@@ -54,10 +70,23 @@ function FailFields({ value, onChange, fee, idPrefix }: { value: Fail; onChange:
         <span>
           Charge the merchant 50% of this order’s {naira(fee)} delivery charge ({naira(failFee(fee))})
           <span className="small muted" style={{ display: "block" }}>
-            {value.charge ? `The merchant will pay ${naira(failFee(fee))} for this trip.` : "The merchant won’t be charged for this trip."} The rider is still paid either way.
+            {value.charge ? `The merchant will pay ${naira(failFee(fee))} for this trip.` : "The merchant won’t be charged for this trip."}
           </span>
         </span>
       </label>
+      {riderFee !== null && (
+        <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+          <input type="checkbox" checked={value.payRider} onChange={(e) => onChange({ ...value, payRider: e.target.checked })} style={{ marginTop: 4 }} />
+          <span>
+            The rider is paid for this trip ({naira(riderFee)})
+            <span className="small muted" style={{ display: "block" }}>
+              {value.payRider
+                ? `${naira(riderFee)} rider pay is owed and counts as a cost.`
+                : "No rider pay is owed for this trip, and it won’t show on Rider pay."}
+            </span>
+          </span>
+        </label>
+      )}
     </>
   );
 }
@@ -97,6 +126,11 @@ export function OrdersTable({
       return n;
     });
   const active = riders.filter((r) => r.active);
+  /** The partner rider's pay for this trip, or null when nobody is paid per trip (no rider, or in-house). */
+  const riderPay = (o: Order) => {
+    const r = o.rider_id ? riders.find((x) => x.id === o.rider_id) : null;
+    return r && r.kind !== "inhouse" ? o.rider_fee : null;
+  };
 
   // Edit dialog: the value follows the quantity at the same unit price until it's typed over.
   const dlg = useRef<HTMLDialogElement>(null);
@@ -122,7 +156,8 @@ export function OrdersTable({
     const dateChanged = isAdmin && edit.date !== o.delivery_date;
     const giftsChanged = Boolean(o.gifts?.length) && edit.gifts !== (o.with_gifts !== false);
     const wasFail = readFail(o);
-    const failChanged = isFailed(o.status) && (failText(edit.fail) !== failText(wasFail) || edit.fail.charge !== wasFail.charge);
+    const failChanged =
+      isFailed(o.status) && (failText(edit.fail) !== failText(wasFail) || edit.fail.charge !== wasFail.charge || edit.fail.payRider !== wasFail.payRider);
     const newCharge = Math.round(toNum(edit.charge));
     const chargeChanged = isAdmin && edit.charge.trim() !== "" && newCharge !== o.amount_charged;
     if (!qtyChanged && !dateChanged && !giftsChanged && !failChanged && !chargeChanged) return dlg.current?.close();
@@ -152,7 +187,7 @@ export function OrdersTable({
       }
     }
     if (failChanged) {
-      const res = await setFailedCharge(o.id, failText(edit.fail), edit.fail.charge);
+      const res = await setFailedCharge(o.id, failText(edit.fail), edit.fail.charge, edit.fail.payRider);
       if (!res.ok) {
         setSaving(false);
         router.refresh();
@@ -178,6 +213,7 @@ export function OrdersTable({
       dateChanged && `delivery date ${dmy(edit.date)}`,
       giftsChanged && (edit.gifts ? "free gifts included" : "free gifts left out"),
       failChanged && (edit.fail.charge ? "merchant charged 50%" : "merchant not charged"),
+      failChanged && riderPay(o) !== null && (edit.fail.payRider ? "rider paid" : "rider not paid"),
       chargeChanged && `delivery charge ${naira(newCharge)}`,
     ]
       .filter(Boolean)
@@ -190,7 +226,7 @@ export function OrdersTable({
         if (dateChanged) await changeDeliveryDate(o.id, o.delivery_date);
         if (qtyChanged) await updateQuantity(o.id, o.qty, o.order_value);
         if (giftsChanged) await setWithGifts(o.id, o.with_gifts !== false);
-        if (failChanged) await setFailedCharge(o.id, o.failed_reason ?? "", o.charge_failed !== false);
+        if (failChanged) await setFailedCharge(o.id, o.failed_reason ?? "", o.charge_failed !== false, o.pay_rider_failed !== false);
         if (chargeChanged) await setCharge(o.id, o.amount_charged);
         router.refresh();
       },
@@ -207,16 +243,24 @@ export function OrdersTable({
     const { order, status, fail } = failing;
     failDlg.current?.close();
     setFailing(null);
-    await change(order, { status, failed_reason: failText(fail), charge_failed: fail.charge }, true);
+    await change(order, { status, failed_reason: failText(fail), charge_failed: fail.charge, pay_rider_failed: fail.payRider }, true);
   };
 
   const change = async (o: Order, patch: Patch, asked = false) => {
     if (!asked && patch.status && isFailed(patch.status) && !isFailed(o.status)) {
-      setFailing({ order: o, status: patch.status, fail: { reason: "", note: "", charge: false } });
+      // Merchant charge starts unticked (charging is deliberate); the rider is usually paid for the trip.
+      setFailing({ order: o, status: patch.status, fail: { reason: "", note: "", charge: false, payRider: true } });
       failDlg.current?.showModal();
       return;
     }
-    const before = { status: o.status, rider_id: o.rider_id, delivery_date: o.delivery_date, failed_reason: o.failed_reason ?? "", charge_failed: o.charge_failed !== false };
+    const before = {
+      status: o.status,
+      rider_id: o.rider_id,
+      delivery_date: o.delivery_date,
+      failed_reason: o.failed_reason ?? "",
+      charge_failed: o.charge_failed !== false,
+      pay_rider_failed: o.pay_rider_failed !== false,
+    };
     setRows((rs) => rs.map((r) => (r.id === o.id ? ({ ...r, ...patch } as Order) : r)));
     const res = await updateOrder(o.id, patch);
     if (!res.ok) {
@@ -227,13 +271,14 @@ export function OrdersTable({
     router.refresh();
     if (patch.status || patch.delivery_date) {
       const undo: Patch = patch.status
-        ? { status: before.status, failed_reason: before.failed_reason, charge_failed: before.charge_failed }
+        ? { status: before.status, failed_reason: before.failed_reason, charge_failed: before.charge_failed, pay_rider_failed: before.pay_rider_failed }
         : { delivery_date: before.delivery_date };
       toast(
         patch.status ? (
           <>
             {orderCode(o.id)} is now <b>{patch.status}</b>
             {patch.charge_failed !== undefined && isFailed(patch.status) ? (patch.charge_failed ? " · merchant charged 50%" : " · merchant not charged") : ""}
+            {patch.pay_rider_failed !== undefined && isFailed(patch.status) && riderPay(o) !== null ? (patch.pay_rider_failed ? " · rider paid" : " · rider not paid") : ""}
           </>
         ) : (
           <>{orderCode(o.id)} moved to today</>
@@ -314,9 +359,12 @@ export function OrdersTable({
                     <span
                       className="small muted"
                       style={{ display: "block" }}
-                      title={[o.failed_reason, o.charge_failed === false ? "Merchant not charged" : `Half of ${naira(o.amount_charged)}`].filter(Boolean).join(" · ")}
+                      title={[o.failed_reason, o.charge_failed === false ? "Merchant not charged" : `Half of ${naira(o.amount_charged)}`, o.pay_rider_failed === false ? "Rider not paid" : ""]
+                        .filter(Boolean)
+                        .join(" · ")}
                     >
                       {o.charge_failed === false ? "not charged" : "failed fee (50%)"}
+                      {o.pay_rider_failed === false && riderPay(o) !== null ? " · rider not paid" : ""}
                     </span>
                   )}
                 </td>
@@ -406,7 +454,10 @@ export function OrdersTable({
                 </div>
               )}
               {isFailed(edit.order.status) && (
-                <FailFields value={edit.fail} onChange={(fail) => setEdit({ ...edit, fail })} fee={isAdmin && edit.charge.trim() !== "" ? Math.round(toNum(edit.charge)) : edit.order.amount_charged} idPrefix="ed-fail" />
+                <FailFields value={edit.fail} onChange={(fail) => setEdit({ ...edit, fail })} fee={isAdmin && edit.charge.trim() !== "" ? Math.round(toNum(edit.charge)) : edit.order.amount_charged}
+                  riderFee={riderPay(edit.order)}
+                  idPrefix="ed-fail"
+                />
               )}
               {edit.order.gifts && edit.order.gifts.length > 0 && (
                 <label className="small" style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -450,7 +501,13 @@ export function OrdersTable({
               </p>
             </div>
             <div className="dlg-b" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <FailFields value={failing.fail} onChange={(fail) => setFailing({ ...failing, fail })} fee={failing.order.amount_charged} idPrefix="fail" />
+              <FailFields
+                value={failing.fail}
+                onChange={(fail) => setFailing({ ...failing, fail })}
+                fee={failing.order.amount_charged}
+                riderFee={riderPay(failing.order)}
+                idPrefix="fail"
+              />
             </div>
             <div className="dlg-f">
               <button
@@ -465,6 +522,7 @@ export function OrdersTable({
               </button>
               <button className="btn primary" type="submit">
                 Mark {failing.status} · {failing.fail.charge ? `charge merchant ${naira(failFee(failing.order.amount_charged))}` : "merchant not charged"}
+                {riderPay(failing.order) !== null && (failing.fail.payRider ? " · rider paid" : " · rider not paid")}
               </button>
             </div>
           </form>

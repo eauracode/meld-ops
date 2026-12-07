@@ -83,6 +83,8 @@ export type Order = {
   /** Failed or returned: why, and whether the merchant pays the failed fee (migration 010). */
   failed_reason?: string;
   charge_failed?: boolean;
+  /** Failed or returned trip: false when the rider wasn't paid for it (migration 011). */
+  pay_rider_failed?: boolean;
   payment: Payment;
   notes: string;
   rider_id: string | null;
