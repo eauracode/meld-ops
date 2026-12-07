@@ -2,10 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import { FAILED_FEE_SHARE, FAILED_REASONS, STATUSES, dmy, isFailed, lagosToday, merchantCharge, naira, toNum } from "@/lib/calc";
+import { FAILED_FEE_SHARE, FAILED_REASONS, STATUSES, charged, dmy, isFailed, lagosToday, merchantCharge, naira, toNum } from "@/lib/calc";
 import { orderCode, riderLabel, type Order, type Rider } from "@/lib/types";
 import { useFeedback } from "@/components/feedback";
-import { changeDeliveryDate, setFailedCharge, setWithGifts, updateOrder, updateQuantity } from "@/app/actions/orders";
+import { changeDeliveryDate, setCharge, setFailedCharge, setWithGifts, updateOrder, updateQuantity } from "@/app/actions/orders";
 
 type Patch = { status?: string; rider_id?: string | null; delivery_date?: string; failed_reason?: string; charge_failed?: boolean };
 
@@ -99,10 +99,10 @@ export function OrdersTable({
 
   // Edit dialog: the value follows the quantity at the same unit price until it's typed over.
   const dlg = useRef<HTMLDialogElement>(null);
-  const [edit, setEdit] = useState<{ order: Order; qty: string; value: string; typed: boolean; date: string; gifts: boolean; fail: Fail } | null>(null);
+  const [edit, setEdit] = useState<{ order: Order; qty: string; value: string; typed: boolean; date: string; gifts: boolean; fail: Fail; charge: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const openQty = (o: Order) => {
-    setEdit({ order: o, qty: String(o.qty), value: String(o.order_value), typed: false, date: o.delivery_date, gifts: o.with_gifts !== false, fail: readFail(o) });
+    setEdit({ order: o, qty: String(o.qty), value: String(o.order_value), typed: false, date: o.delivery_date, gifts: o.with_gifts !== false, fail: readFail(o), charge: String(o.amount_charged) });
     dlg.current?.showModal();
   };
   const setQty = (qty: string) =>
@@ -122,7 +122,9 @@ export function OrdersTable({
     const giftsChanged = Boolean(o.gifts?.length) && edit.gifts !== (o.with_gifts !== false);
     const wasFail = readFail(o);
     const failChanged = isFailed(o.status) && (failText(edit.fail) !== failText(wasFail) || edit.fail.charge !== wasFail.charge);
-    if (!qtyChanged && !dateChanged && !giftsChanged && !failChanged) return dlg.current?.close();
+    const newCharge = Math.round(toNum(edit.charge));
+    const chargeChanged = isAdmin && edit.charge.trim() !== "" && newCharge !== o.amount_charged;
+    if (!qtyChanged && !dateChanged && !giftsChanged && !failChanged && !chargeChanged) return dlg.current?.close();
     setSaving(true);
     // The date first: it's the one that can be refused (order on a sent or paid remittance).
     if (dateChanged) {
@@ -134,6 +136,14 @@ export function OrdersTable({
     }
     if (qtyChanged) {
       const res = await updateQuantity(o.id, edit.qty, edit.value);
+      if (!res.ok) {
+        setSaving(false);
+        router.refresh();
+        return toast(res.error ?? "Couldn’t save.");
+      }
+    }
+    if (chargeChanged) {
+      const res = await setCharge(o.id, newCharge);
       if (!res.ok) {
         setSaving(false);
         router.refresh();
@@ -167,6 +177,7 @@ export function OrdersTable({
       dateChanged && `delivery date ${dmy(edit.date)}`,
       giftsChanged && (edit.gifts ? "free gifts included" : "free gifts left out"),
       failChanged && (edit.fail.charge ? "merchant charged 50%" : "merchant not charged"),
+      chargeChanged && `delivery charge ${naira(newCharge)}`,
     ]
       .filter(Boolean)
       .join("; ");
@@ -179,6 +190,7 @@ export function OrdersTable({
         if (qtyChanged) await updateQuantity(o.id, o.qty, o.order_value);
         if (giftsChanged) await setWithGifts(o.id, o.with_gifts !== false);
         if (failChanged) await setFailedCharge(o.id, o.failed_reason ?? "", o.charge_failed !== false);
+        if (chargeChanged) await setCharge(o.id, o.amount_charged);
         router.refresh();
       },
     );
@@ -374,6 +386,24 @@ export function OrdersTable({
                   {edit.order.status === "Delivered" ? " Stock and any draft remittance update to match." : ""}
                 </p>
               </div>
+              {isAdmin && (
+                <div className="field">
+                  <label htmlFor="qty-c">Delivery charge to merchant (₦)</label>
+                  <input
+                    className="input"
+                    id="qty-c"
+                    inputMode="numeric"
+                    value={edit.charge}
+                    onChange={(e) => setEdit({ ...edit, charge: e.target.value.replace(/[^\d]/g, "") })}
+                    aria-describedby="qty-ch"
+                  />
+                  <p className="small muted" id="qty-ch">
+                    Standard: rider fee {naira(edit.order.rider_fee)} + markup = {naira(charged(edit.order.rider_fee))}. Change it for a discount or special price; rider pay stays the same.
+                    {isFailed(edit.order.status) ? " For a failed or returned trip the merchant pays 50% of this, unless not charged." : ""}
+                    {" "}Not possible once the order is on a sent or paid remittance.
+                  </p>
+                </div>
+              )}
               {isFailed(edit.order.status) && (
                 <FailFields value={edit.fail} onChange={(fail) => setEdit({ ...edit, fail })} fee={edit.order.amount_charged} idPrefix="ed-fail" />
               )}

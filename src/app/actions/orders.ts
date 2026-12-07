@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { PAYMENTS, STATUSES, isFailed, isLikelyDuplicate, isValidPhone, normalisePhone, toNum, type OrderStatus, type Payment } from "@/lib/calc";
+import { PAYMENTS, STATUSES, charged, isFailed, isLikelyDuplicate, isValidPhone, normalisePhone, toNum, type OrderStatus, type Payment } from "@/lib/calc";
 import { extractOrder, type ExtractResult } from "@/lib/extract";
 import { actionSession } from "@/lib/session";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -239,6 +239,47 @@ export async function updateQuantity(id: number, qty: number | string, orderValu
   revalidatePath("/dashboard");
   revalidatePath("/remittance");
   revalidatePath("/merchants");
+  return { ok: true };
+}
+
+/**
+ * Admin: sets what the merchant is charged for this delivery (a discount or special price). Matching
+ * the rider fee + markup clears the manual charge. The order's draft remittance line follows; refused
+ * once the order is on a sent or paid remittance. Rider pay is unchanged.
+ */
+export async function setCharge(id: number, amount: number | string): Promise<{ ok: boolean; error?: string }> {
+  const s = await actionSession({ admin: true });
+  const want = Math.round(toNum(amount));
+  if (want < 0 || String(amount).trim() === "") return { ok: false, error: "Enter the amount to charge." };
+
+  const { data: o, error: oErr } = await s.supabase.from("orders").select("id,rider_fee,amount_charged,charge_failed").eq("id", id).maybeSingle();
+  if (oErr) return { ok: false, error: oErr.message };
+  if (!o) return { ok: false, error: "Order not found." };
+  if (want === o.amount_charged) return { ok: true };
+
+  const admin = createAdminClient();
+  const { data: lines } = await admin.from("remittance_lines").select("id,type,remittances(status,remit_date)").eq("order_id", id);
+  const on = (lines ?? []).map((l) => ({ id: l.id as string, type: l.type as string, r: l.remittances as unknown as { status: string; remit_date: string } | null }));
+  const locked = on.find((l) => l.r && l.r.status !== "draft");
+  if (locked?.r) {
+    const d = locked.r.remit_date.split("-").reverse().join("/");
+    return { ok: false, error: `${orderCode(id)} is on the ${locked.r.status} remittance for ${d}, so its charge can’t change here.` };
+  }
+
+  const { error } = await s.supabase
+    .from("orders")
+    .update({ charge_override: want === charged(o.rider_fee) ? null : want })
+    .eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  for (const l of on) {
+    const lineCharge = l.type === "Failed" && o.charge_failed === false ? 0 : want;
+    await admin.from("remittance_lines").update({ amount_charged: lineCharge }).eq("id", l.id);
+  }
+
+  revalidatePath("/orders");
+  revalidatePath("/report");
+  revalidatePath("/dashboard");
+  revalidatePath("/remittance");
   return { ok: true };
 }
 
