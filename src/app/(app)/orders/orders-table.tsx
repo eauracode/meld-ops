@@ -33,13 +33,16 @@ function FailFields({
   onChange,
   fee,
   riderFee,
+  noRider,
   idPrefix,
 }: {
   value: Fail;
   onChange: (f: Fail) => void;
   fee: number;
-  /** The partner rider's pay for the trip; null when there's no per-trip pay (no rider, or in-house). */
+  /** The rider's pay for the trip; null when the rider is in-house (salaried, nothing per trip). */
   riderFee: number | null;
+  /** No rider is assigned to the order yet. */
+  noRider?: boolean;
   idPrefix: string;
 }) {
   return (
@@ -80,6 +83,7 @@ function FailFields({
           <span>
             The rider is paid for this trip ({naira(riderFee)})
             <span className="small muted" style={{ display: "block" }}>
+              {noRider ? "No rider is assigned to this order. " : ""}
               {value.payRider
                 ? `${naira(riderFee)} rider pay is owed and counts as a cost.`
                 : "No rider pay is owed for this trip, and it won’t show on Rider pay."}
@@ -126,10 +130,10 @@ export function OrdersTable({
       return n;
     });
   const active = riders.filter((r) => r.active);
-  /** The partner rider's pay for this trip, or null when nobody is paid per trip (no rider, or in-house). */
+  /** The rider's pay for this trip, or null when the rider is in-house (salaried, nothing per trip). */
   const riderPay = (o: Order) => {
     const r = o.rider_id ? riders.find((x) => x.id === o.rider_id) : null;
-    return r && r.kind !== "inhouse" ? o.rider_fee : null;
+    return r?.kind === "inhouse" ? null : o.rider_fee;
   };
 
   // Edit dialog: the value follows the quantity at the same unit price until it's typed over.
@@ -248,8 +252,9 @@ export function OrdersTable({
 
   const change = async (o: Order, patch: Patch, asked = false) => {
     if (!asked && patch.status && isFailed(patch.status) && !isFailed(o.status)) {
-      // Merchant charge starts unticked (charging is deliberate); the rider is usually paid for the trip.
-      setFailing({ order: o, status: patch.status, fail: { reason: "", note: "", charge: false, payRider: true } });
+      // Merchant charge starts unticked (charging is deliberate). The rider is usually paid for the trip,
+      // but with no rider assigned nobody is, unless someone ticks it.
+      setFailing({ order: o, status: patch.status, fail: { reason: "", note: "", charge: false, payRider: Boolean(o.rider_id) } });
       failDlg.current?.showModal();
       return;
     }
@@ -456,6 +461,7 @@ export function OrdersTable({
               {isFailed(edit.order.status) && (
                 <FailFields value={edit.fail} onChange={(fail) => setEdit({ ...edit, fail })} fee={isAdmin && edit.charge.trim() !== "" ? Math.round(toNum(edit.charge)) : edit.order.amount_charged}
                   riderFee={riderPay(edit.order)}
+                  noRider={!edit.order.rider_id}
                   idPrefix="ed-fail"
                 />
               )}
@@ -506,6 +512,7 @@ export function OrdersTable({
                 onChange={(fail) => setFailing({ ...failing, fail })}
                 fee={failing.order.amount_charged}
                 riderFee={riderPay(failing.order)}
+                noRider={!failing.order.rider_id}
                 idPrefix="fail"
               />
             </div>

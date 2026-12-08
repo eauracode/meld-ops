@@ -62,7 +62,7 @@ export function buildTabs(d: BackupData, now: Date = new Date()): Tab[] {
   const isFail = (o: Rec) => /fail|return/i.test(s(o.status));
   const riderUnpaid = (o: Rec) => isFail(o) && o.pay_rider_failed === false && !o.inhouse;
   const failedCols = (o: Rec) =>
-    isFail(o) ? [s(o.failed_reason), o.charge_failed === false ? "No" : "Yes", !o.rider_id || o.inhouse ? "" : riderUnpaid(o) ? "No" : "Yes"] : ["", "", ""];
+    isFail(o) ? [s(o.failed_reason), o.charge_failed === false ? "No" : "Yes", o.inhouse ? "" : riderUnpaid(o) ? "No" : "Yes"] : ["", "", ""];
   const byId = <T extends Rec>(a: T[], k: string) => [...a].sort((x, y) => s(x[k]).localeCompare(s(y[k])));
 
   const orders: Tab = {
